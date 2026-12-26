@@ -1,0 +1,1 @@
+﻿import { NextResponse } from "next/server"; export async function POST(req: Request) { const { password } = await req.json(); const valid = process.env.ADMIN_PASSWORD || "123456"; return password === valid ? NextResponse.json({ success: true }) : NextResponse.json({ success: false }, { status: 401 }); }
