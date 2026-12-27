@@ -1,4 +1,15 @@
-export type AdminRole = "super_admin" | "store_admin" | "tickets_admin" | "custom";
+export type AdminRole =
+  | "general_manager"
+  | "branch_manager"
+  | "maintenance_supervisor"
+  | "warehouse_keeper"
+  | "sales"
+  | "website_coordinator"
+  | "custom"
+  // Legacy aliases kept for backward compatibility with existing localStorage data
+  | "super_admin"
+  | "store_admin"
+  | "tickets_admin";
 
 export interface AdminPermissions {
   canManageSettings: boolean;
@@ -6,6 +17,16 @@ export interface AdminPermissions {
   canManageTickets: boolean;
   canManageUsers: boolean;
   canViewAuditLog: boolean;
+  canManageSales: boolean;
+  canManageWarehouse: boolean;
+  canManageBranch: boolean;
+}
+
+export interface BranchInfo {
+  id: string;
+  name: string;
+  location: string;
+  isMain?: boolean;
 }
 
 export interface StaffUser {
@@ -16,6 +37,8 @@ export interface StaffUser {
   username: string;
   password: string;
   role: AdminRole;
+  secondaryRoles?: AdminRole[];
+  branchId: string;
   active: boolean;
   permissions: AdminPermissions;
   createdAt: string;
@@ -25,6 +48,7 @@ export interface AuditLogEntry {
   id: string;
   employeeCode: string;
   staffName: string;
+  branchId?: string;
   action: string;
   target: string;
   createdAt: string;
@@ -37,6 +61,7 @@ export interface WorkSession {
   id: string;
   employeeCode: string;
   staffName: string;
+  branchId?: string;
   loginAt: string;
   logoutAt?: string;
   lastHeartbeatAt: string;
@@ -52,6 +77,7 @@ export interface LeaveRequest {
   employeeCode: string;
   staffUsername?: string;
   staffName: string;
+  branchId?: string;
   leaveType: LeaveType;
   fromDate: string;
   toDate: string;
@@ -85,6 +111,7 @@ export interface AdminChangeNote {
 }
 
 const STAFF_KEY = "bebo_masr_staff_v1";
+const BRANCHES_KEY = "bebo_masr_branches_v1";
 const SESSION_KEY = "bebo_masr_session_v1";
 const AUDIT_KEY = "bebo_masr_audit_v1";
 const WORK_SESSIONS_KEY = "bebo_masr_work_sessions_v1";
@@ -93,42 +120,119 @@ const RESET_REQUESTS_KEY = "bebo_masr_reset_requests_v1";
 const ADMIN_NOTES_KEY = "bebo_masr_admin_notes_v1";
 const SYNC_QUEUE_KEY = "bebo_masr_sync_queue_v1";
 
+export const DEFAULT_BRANCHES: BranchInfo[] = [
+  { id: "ALL", name: "كل الفروع (إدارة مركزية)", location: "المركز الرئيسي", isMain: true },
+  { id: "BR-01", name: "الفرع الرئيسي", location: "الفرع الأول", isMain: true },
+];
+
 export const ROLE_LABELS: Record<AdminRole, string> = {
-  super_admin: "مدير عام",
-  store_admin: "منسق المتجر والبراندنج",
-  tickets_admin: "مشرف الصيانة والعهدة",
+  general_manager: "المدير العام",
+  branch_manager: "مدير فرع",
+  maintenance_supervisor: "مشرف الصيانة",
+  warehouse_keeper: "أمين المخزن",
+  sales: "السيلز والعمولات",
+  website_coordinator: "منسق الموقع والمحتوى",
   custom: "صلاحيات مخصصة",
+  super_admin: "المدير العام",
+  store_admin: "منسق الموقع والمحتوى",
+  tickets_admin: "مشرف الصيانة",
 };
+
+export function normalizeAdminRole(role?: string): AdminRole {
+  if (!role) return "sales";
+  if (role === "super_admin" || role === "general_manager") return "general_manager";
+  if (role === "store_admin" || role === "website_coordinator") return "website_coordinator";
+  if (role === "tickets_admin" || role === "maintenance_supervisor" || role === "technician") {
+    return "maintenance_supervisor";
+  }
+  if (role === "warehouse_keeper" || role === "storekeeper") return "warehouse_keeper";
+  if (role === "branch_manager") return "branch_manager";
+  if (role === "sales") return "sales";
+  if (role === "custom") return "custom";
+  return "sales";
+}
+
+export function isGeneralManagerUser(user?: Pick<StaffUser, "role" | "secondaryRoles"> | null): boolean {
+  if (!user) return false;
+  if (normalizeAdminRole(user.role) === "general_manager") return true;
+  return (user.secondaryRoles || []).some((r) => normalizeAdminRole(r) === "general_manager");
+}
 
 export function getPermissionsForRole(
   role: AdminRole,
   custom?: Partial<AdminPermissions>
 ): AdminPermissions {
-  if (role === "super_admin") {
+  const normalized = normalizeAdminRole(role);
+  if (normalized === "general_manager") {
     return {
       canManageSettings: true,
       canManageStore: true,
       canManageTickets: true,
       canManageUsers: true,
       canViewAuditLog: true,
+      canManageSales: true,
+      canManageWarehouse: true,
+      canManageBranch: true,
     };
   }
-  if (role === "store_admin") {
-    return {
-      canManageSettings: true,
-      canManageStore: true,
-      canManageTickets: false,
-      canManageUsers: false,
-      canViewAuditLog: false,
-    };
-  }
-  if (role === "tickets_admin") {
+  if (normalized === "branch_manager") {
     return {
       canManageSettings: false,
       canManageStore: false,
       canManageTickets: true,
       canManageUsers: false,
       canViewAuditLog: false,
+      canManageSales: true,
+      canManageWarehouse: true,
+      canManageBranch: true,
+    };
+  }
+  if (normalized === "website_coordinator") {
+    return {
+      canManageSettings: true,
+      canManageStore: true,
+      canManageTickets: false,
+      canManageUsers: false,
+      canViewAuditLog: false,
+      canManageSales: false,
+      canManageWarehouse: false,
+      canManageBranch: false,
+    };
+  }
+  if (normalized === "maintenance_supervisor") {
+    return {
+      canManageSettings: false,
+      canManageStore: false,
+      canManageTickets: true,
+      canManageUsers: false,
+      canViewAuditLog: false,
+      canManageSales: false,
+      canManageWarehouse: false,
+      canManageBranch: false,
+    };
+  }
+  if (normalized === "warehouse_keeper") {
+    return {
+      canManageSettings: false,
+      canManageStore: false,
+      canManageTickets: false,
+      canManageUsers: false,
+      canViewAuditLog: false,
+      canManageSales: false,
+      canManageWarehouse: true,
+      canManageBranch: false,
+    };
+  }
+  if (normalized === "sales") {
+    return {
+      canManageSettings: false,
+      canManageStore: false,
+      canManageTickets: false,
+      canManageUsers: false,
+      canViewAuditLog: false,
+      canManageSales: true,
+      canManageWarehouse: false,
+      canManageBranch: false,
     };
   }
   return {
@@ -137,7 +241,30 @@ export function getPermissionsForRole(
     canManageTickets: Boolean(custom?.canManageTickets),
     canManageUsers: Boolean(custom?.canManageUsers),
     canViewAuditLog: Boolean(custom?.canViewAuditLog),
+    canManageSales: Boolean(custom?.canManageSales),
+    canManageWarehouse: Boolean(custom?.canManageWarehouse),
+    canManageBranch: Boolean(custom?.canManageBranch),
   };
+}
+
+export function mergePermissionsWithSecondaryRoles(
+  primaryRole: AdminRole,
+  secondaryRoles: AdminRole[] = [],
+  custom?: Partial<AdminPermissions>
+): AdminPermissions {
+  const base = getPermissionsForRole(primaryRole, custom);
+  for (const secRole of secondaryRoles) {
+    const p = getPermissionsForRole(secRole);
+    base.canManageSettings = base.canManageSettings || p.canManageSettings;
+    base.canManageStore = base.canManageStore || p.canManageStore;
+    base.canManageTickets = base.canManageTickets || p.canManageTickets;
+    base.canManageUsers = base.canManageUsers || p.canManageUsers;
+    base.canViewAuditLog = base.canViewAuditLog || p.canViewAuditLog;
+    base.canManageSales = base.canManageSales || p.canManageSales;
+    base.canManageWarehouse = base.canManageWarehouse || p.canManageWarehouse;
+    base.canManageBranch = base.canManageBranch || p.canManageBranch;
+  }
+  return base;
 }
 
 export const DEFAULT_STAFF: StaffUser[] = [
@@ -148,82 +275,68 @@ export const DEFAULT_STAFF: StaffUser[] = [
     jobTitle: "المدير العام",
     username: "admin",
     password: "123",
-    role: "super_admin",
+    role: "general_manager",
+    secondaryRoles: [],
+    branchId: "ALL",
     active: true,
-    permissions: getPermissionsForRole("super_admin"),
+    permissions: getPermissionsForRole("general_manager"),
     createdAt: "2026-01-01",
   },
   {
     id: "u-2",
     employeeCode: "EMP-002",
-    name: "مسؤول التنسيق والبراندنج",
-    jobTitle: "منسق المتجر والبراندنج",
+    name: "منسق الموقع والمحتوى",
+    jobTitle: "منسق الموقع والمتجر الإلكتروني",
     username: "design",
     password: "123",
-    role: "store_admin",
+    role: "website_coordinator",
+    secondaryRoles: [],
+    branchId: "ALL",
     active: true,
-    permissions: getPermissionsForRole("store_admin"),
+    permissions: getPermissionsForRole("website_coordinator"),
     createdAt: "2026-01-10",
   },
   {
     id: "u-3",
     employeeCode: "EMP-003",
     name: "مشرف الصيانة",
-    jobTitle: "مشرف الصيانة والعهدة",
+    jobTitle: "مشرف الصيانة وقطع الغيار",
     username: "tickets",
     password: "123",
-    role: "tickets_admin",
+    role: "maintenance_supervisor",
+    secondaryRoles: [],
+    branchId: "BR-01",
     active: true,
-    permissions: getPermissionsForRole("tickets_admin"),
+    permissions: getPermissionsForRole("maintenance_supervisor"),
     createdAt: "2026-01-12",
+  },
+  {
+    id: "u-4",
+    employeeCode: "EMP-004",
+    name: "مدير الفرع الرئيسي",
+    jobTitle: "مدير فرع",
+    username: "branch1",
+    password: "123",
+    role: "branch_manager",
+    secondaryRoles: [],
+    branchId: "BR-01",
+    active: true,
+    permissions: getPermissionsForRole("branch_manager"),
+    createdAt: "2026-01-15",
   },
   {
     id: "u-5",
     employeeCode: "EMP-005",
     name: "أمين المخزن",
-    jobTitle: "أمين مخزن",
+    jobTitle: "أمين مخزن الفرع",
     username: "storekeeper",
     password: "123",
-    role: "custom",
+    role: "warehouse_keeper",
+    secondaryRoles: [],
+    branchId: "BR-01",
     active: true,
-    permissions: getPermissionsForRole("custom"),
+    permissions: getPermissionsForRole("warehouse_keeper"),
     createdAt: "2026-01-18",
-  },
-  {
-    id: "u-6",
-    employeeCode: "EMP-006",
-    name: "فني صيانة 1",
-    jobTitle: "فني صيانة",
-    username: "tech1",
-    password: "123",
-    role: "tickets_admin",
-    active: true,
-    permissions: getPermissionsForRole("tickets_admin"),
-    createdAt: "2026-02-01",
-  },
-  {
-    id: "u-7",
-    employeeCode: "EMP-007",
-    name: "فني صيانة 2",
-    jobTitle: "فني صيانة",
-    username: "tech2",
-    password: "123",
-    role: "tickets_admin",
-    active: true,
-    permissions: getPermissionsForRole("tickets_admin"),
-    createdAt: "2026-02-05",
-  },
-  {
-    id: "u-8",
-    employeeCode: "EMP-008",
-    name: "فني صيانة",
-    jobTitle: "فني صيانة",
-    username: "tech",
-    password: "123",
-    role: "tickets_admin",
-    active: true,
-    permissions: getPermissionsForRole("tickets_admin"),
-    createdAt: "2026-02-10",
   },
   {
     id: "u-9",
@@ -232,9 +345,11 @@ export const DEFAULT_STAFF: StaffUser[] = [
     jobTitle: "سيلز وعمولات",
     username: "sales",
     password: "123",
-    role: "custom",
+    role: "sales",
+    secondaryRoles: [],
+    branchId: "BR-01",
     active: true,
-    permissions: getPermissionsForRole("custom"),
+    permissions: getPermissionsForRole("sales"),
     createdAt: "2026-02-15",
   },
 ];
@@ -264,6 +379,37 @@ function writeJson(key: string, value: unknown, eventName?: string): void {
   if (eventName) window.dispatchEvent(new Event(eventName));
 }
 
+export function getBranches(): BranchInfo[] {
+  if (!canUseStorage()) return DEFAULT_BRANCHES;
+  const raw = window.localStorage.getItem(BRANCHES_KEY);
+  if (!raw) {
+    writeJson(BRANCHES_KEY, DEFAULT_BRANCHES);
+    return DEFAULT_BRANCHES;
+  }
+  try {
+    const parsed = JSON.parse(raw) as BranchInfo[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_BRANCHES;
+  } catch {
+    return DEFAULT_BRANCHES;
+  }
+}
+
+export function saveBranches(branches: BranchInfo[]): void {
+  writeJson(BRANCHES_KEY, branches, "branches-updated");
+}
+
+export function addBranch(name: string, location: string): BranchInfo {
+  const current = getBranches();
+  const nextNum = current.filter((b) => b.id !== "ALL").length + 1;
+  const branch: BranchInfo = {
+    id: `BR-${String(nextNum).padStart(2, "0")}`,
+    name: name.trim() || `فرع ${nextNum}`,
+    location: location.trim() || "غير محدد",
+  };
+  saveBranches([...current, branch]);
+  return branch;
+}
+
 export function getStaffUsers(): StaffUser[] {
   if (!canUseStorage()) return DEFAULT_STAFF;
   const raw = window.localStorage.getItem(STAFF_KEY);
@@ -274,19 +420,35 @@ export function getStaffUsers(): StaffUser[] {
   try {
     const parsed = JSON.parse(raw) as StaffUser[];
     if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_STAFF;
-    const filtered = parsed.filter((u) => u.employeeCode?.toUpperCase() !== "EMP-004");
-    const merged = filtered.map((u) => ({
-      ...u,
-      permissions: {
-        ...getPermissionsForRole(u.role),
-        ...(u.permissions || {}),
-      },
-    }));
-    const existingCodes = new Set(merged.map((u) => u.employeeCode.toUpperCase()));
+
+    const migrated = parsed.map((u) => {
+      const upperCode = (u.employeeCode || "").toUpperCase();
+      let resolvedRole = normalizeAdminRole(u.role);
+      if (upperCode === "EMP-005" && resolvedRole === "custom") {
+        resolvedRole = "warehouse_keeper";
+      }
+      if (upperCode === "EMP-009" && resolvedRole === "custom") {
+        resolvedRole = "sales";
+      }
+      const secondary = (u.secondaryRoles || []).map((r) => normalizeAdminRole(r));
+      return {
+        ...u,
+        role: resolvedRole,
+        secondaryRoles: secondary,
+        branchId:
+          u.branchId ||
+          (resolvedRole === "general_manager" || resolvedRole === "website_coordinator"
+            ? "ALL"
+            : "BR-01"),
+        permissions: mergePermissionsWithSecondaryRoles(resolvedRole, secondary, u.permissions),
+      };
+    });
+
+    const existingCodes = new Set(migrated.map((u) => u.employeeCode.toUpperCase()));
     const missingDefaults = DEFAULT_STAFF.filter(
       (d) => !existingCodes.has(d.employeeCode.toUpperCase())
     );
-    return missingDefaults.length > 0 ? [...merged, ...missingDefaults] : merged;
+    return missingDefaults.length > 0 ? [...migrated, ...missingDefaults] : migrated;
   } catch {
     return DEFAULT_STAFF;
   }
@@ -300,10 +462,13 @@ export function deleteStaffUser(
   userId: string,
   actor: StaffUser
 ): { ok: boolean; message: string } {
+  if (!isGeneralManagerUser(actor)) {
+    return { ok: false, message: "حذف الموظفين متاح للمدير العام فقط." };
+  }
   const users = getStaffUsers();
   const target = users.find((u) => u.id === userId);
   if (!target) return { ok: false, message: "الحساب غير موجود." };
-  if (target.id === actor.id || target.role === "super_admin") {
+  if (target.id === actor.id || isGeneralManagerUser(target)) {
     return { ok: false, message: "لا يمكن حذف حساب المدير العام." };
   }
   saveStaffUsers(users.filter((u) => u.id !== userId));
@@ -338,6 +503,7 @@ function startWorkSession(user: StaffUser): void {
     id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     employeeCode: user.employeeCode,
     staffName: user.name,
+    branchId: user.branchId,
     loginAt: now,
     lastHeartbeatAt: now,
     durationMinutes: 0,
@@ -401,6 +567,26 @@ export function logoutStaff(): void {
   if (canUseStorage()) window.localStorage.removeItem(SESSION_KEY);
 }
 
+export function changeOwnPassword(
+  actor: StaffUser,
+  oldPassword: string,
+  newPassword: string
+): { ok: boolean; message: string } {
+  if (actor.password !== oldPassword) {
+    return { ok: false, message: "الرقم السري الحالي غير صحيح." };
+  }
+  const clean = newPassword.trim();
+  if (clean.length < 3) {
+    return { ok: false, message: "الرقم السري الجديد يجب ألا يقل عن 3 أحرف." };
+  }
+  const users = getStaffUsers().map((u) =>
+    u.id === actor.id ? { ...u, password: clean } : u
+  );
+  saveStaffUsers(users);
+  recordAudit(actor, "تغيير الرقم السري الشخصي", actor.employeeCode);
+  return { ok: true, message: "تم تحديث الرقم السري بنجاح." };
+}
+
 export function getAuditLogs(): AuditLogEntry[] {
   const list = readJson<AuditLogEntry[]>(AUDIT_KEY, []);
   return Array.isArray(list) ? list : [];
@@ -430,6 +616,7 @@ export function recordAudit(actor: StaffUser, action: string, target: string): v
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     employeeCode: actor.employeeCode,
     staffName: actor.name,
+    branchId: actor.branchId,
     action,
     target,
     createdAt: new Date().toLocaleString("ar-EG"),
@@ -447,6 +634,9 @@ export function purgeAuditLogsByRange(
   range: AuditPurgeRange,
   actor: StaffUser
 ): { deletedCount: number; label: string } {
+  if (!isGeneralManagerUser(actor)) {
+    return { deletedCount: 0, label: "غير مصرح" };
+  }
   const current = getAuditLogs();
   const labels: Record<AuditPurgeRange, string> = {
     day: "آخر يوم",
@@ -518,6 +708,7 @@ export function submitLeaveRequest(
     employeeCode: actor.employeeCode,
     staffUsername: actor.username,
     staffName: actor.name,
+    branchId: actor.branchId,
     leaveType,
     fromDate,
     toDate,
@@ -541,7 +732,7 @@ export function updateLeaveRequest(
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
   if (!target) return { ok: false, message: "الطلب غير موجود." };
-  if (target.employeeCode !== actor.employeeCode && actor.role !== "super_admin") {
+  if (target.employeeCode !== actor.employeeCode && !isGeneralManagerUser(actor)) {
     return { ok: false, message: "غير مسموح بتعديل طلب موظف آخر." };
   }
   const updatedAt = new Date().toLocaleString("ar-EG");
@@ -573,12 +764,35 @@ export function cancelLeaveRequest(
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
   if (!target) return { ok: false, message: "الطلب غير موجود." };
-  if (target.employeeCode !== actor.employeeCode && actor.role !== "super_admin") {
+  if (target.employeeCode !== actor.employeeCode && !isGeneralManagerUser(actor)) {
     return { ok: false, message: "غير مسموح بإلغاء طلب موظف آخر." };
   }
   writeJson(LEAVES_KEY, list.filter((l) => l.id !== leaveId), "leaves-updated");
   recordAudit(actor, "إلغاء طلب إجازة", `${target.employeeCode} - ${target.leaveType}`);
   return { ok: true, message: "تم إلغاء طلب الإجازة." };
+}
+
+export function deleteLeaveRequest(
+  leaveId: string,
+  actor: StaffUser
+): { ok: boolean; message: string } {
+  if (!isGeneralManagerUser(actor)) {
+    return { ok: false, message: "الحذف النهائي للإجازات متاح للمدير العام فقط." };
+  }
+  const list = getLeaveRequests();
+  const target = list.find((l) => l.id === leaveId);
+  if (!target) return { ok: false, message: "الطلب غير موجود." };
+  writeJson(
+    LEAVES_KEY,
+    list.filter((l) => l.id !== leaveId),
+    "leaves-updated"
+  );
+  recordAudit(
+    actor,
+    "حذف نهائي لطلب إجازة",
+    target ? `${target.employeeCode} - ${target.leaveType}` : leaveId
+  );
+  return { ok: true, message: "تم حذف طلب الإجازة نهائياً." };
 }
 
 export function reviewLeaveRequest(
@@ -587,6 +801,11 @@ export function reviewLeaveRequest(
   reviewer: StaffUser,
   reviewNote = ""
 ): void {
+  const canReview =
+    isGeneralManagerUser(reviewer) ||
+    normalizeAdminRole(reviewer.role) === "branch_manager";
+  if (!canReview) return;
+
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
   const reviewedAt = new Date().toLocaleString("ar-EG");
@@ -612,6 +831,7 @@ export function reviewLeaveRequest(
 }
 
 export function returnLeaveToPending(leaveId: string, reviewer: StaffUser, reviewNote = ""): void {
+  if (!isGeneralManagerUser(reviewer)) return;
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
   const reviewedAt = new Date().toLocaleString("ar-EG");
@@ -674,6 +894,7 @@ export function resolvePasswordReset(
   newPassword: string,
   admin: StaffUser
 ): boolean {
+  if (!isGeneralManagerUser(admin)) return false;
   const cleanPass = newPassword.trim();
   if (cleanPass.length < 3) return false;
   const requests = getResetRequests();
@@ -707,6 +928,7 @@ export function rejectPasswordReset(
   admin: StaffUser,
   adminNote = ""
 ): void {
+  if (!isGeneralManagerUser(admin)) return;
   const requests = getResetRequests();
   const target = requests.find((r) => r.id === requestId);
   const nextReqs = requests.map((r) =>

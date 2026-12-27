@@ -17,6 +17,7 @@ export interface Product {
   minStock?: number;
   category: string;
   image: string;
+  branchId?: string;
 }
 
 export const DEFAULT_BG_IMAGE =
@@ -35,6 +36,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     category: "شواحن",
     image:
       "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=900&q=80",
+    branchId: "ALL",
   },
   {
     id: 2,
@@ -46,6 +48,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     category: "سماعات",
     image:
       "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=900&q=80",
+    branchId: "ALL",
   },
   {
     id: 3,
@@ -57,6 +60,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     category: "إكسسوارات",
     image:
       "https://images.unsplash.com/photo-1589492477829-5e65395b66cc?auto=format&fit=crop&w=900&q=80",
+    branchId: "ALL",
   },
 ];
 
@@ -192,6 +196,7 @@ export function upsertProduct(input: Omit<Product, "id"> & { id?: number }): Pro
     category,
     quantity: input.quantity ?? 10,
     minStock: input.minStock ?? 3,
+    branchId: input.branchId ?? "ALL",
   };
   saveProducts([created, ...current]);
   return created;

@@ -1,12 +1,20 @@
-import { AdminPermissions, AdminRole, StaffUser } from "@/lib/authStorage";
+import {
+  AdminPermissions,
+  AdminRole,
+  StaffUser,
+  mergePermissionsWithSecondaryRoles,
+  normalizeAdminRole,
+} from "@/lib/authStorage";
 import { Product } from "@/lib/storeStorage";
 
 export type ExtendedRoleKey =
-  | AdminRole
+  | "general_manager"
   | "branch_manager"
+  | "maintenance_supervisor"
+  | "warehouse_keeper"
   | "sales"
-  | "storekeeper"
-  | "technician";
+  | "website_coordinator"
+  | "custom";
 
 export type BrandingFontKey =
   | "cairo"
@@ -44,6 +52,8 @@ export interface BrandingLayoutConfig {
 
 export interface StaffMeta {
   roleKey: ExtendedRoleKey;
+  secondaryRoles?: ExtendedRoleKey[];
+  branchId?: string;
   commissionRate: number;
 }
 
@@ -57,6 +67,7 @@ export type CustodyStatus =
 export interface SparePartCustody {
   id: string;
   ticketId: string;
+  branchId?: string;
   partName: string;
   quantity: number;
   technicianCode: string;
@@ -70,6 +81,7 @@ export interface SparePartCustody {
 
 export interface InventorySheetItem {
   id: string;
+  branchId?: string;
   name: string;
   retailPrice: number;
   wholesalePrice: number;
@@ -82,7 +94,8 @@ export interface InventorySheetItem {
 
 export interface PendingSheetDraft {
   id: string;
-  target: "spare_parts" | "accessories";
+  branchId?: string;
+  target: "spare_parts" | "accessories" | "tools";
   mode: "merge" | "replace";
   uploadedByCode: string;
   uploadedByName: string;
@@ -91,8 +104,22 @@ export interface PendingSheetDraft {
   items: InventorySheetItem[];
 }
 
+export interface StockTransferRequest {
+  id: string;
+  fromBranchId: string;
+  toBranchId: string;
+  itemName: string;
+  quantity: number;
+  requestedByCode: string;
+  requestedByName: string;
+  status: "requested" | "dispatched" | "received" | "rejected";
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface SalesEntry {
   id: string;
+  branchId?: string;
   sellerCode: string;
   sellerName: string;
   itemName: string;
@@ -111,6 +138,7 @@ const SPARE_CUSTODY_STORAGE_KEY = "bebo_masr_spare_custody_v1";
 const SPARE_PARTS_INVENTORY_KEY = "bebo_masr_spare_inventory_v1";
 const ACCESSORIES_INVENTORY_KEY = "bebo_masr_acc_inventory_v1";
 const PENDING_DRAFTS_STORAGE_KEY = "bebo_masr_pending_drafts_v1";
+const STOCK_TRANSFERS_STORAGE_KEY = "bebo_masr_stock_transfers_v1";
 const SALES_LEDGER_STORAGE_KEY = "bebo_masr_sales_ledger_v1";
 
 export const BRANDING_FONT_CSS: Record<BrandingFontKey, string> = {
@@ -133,25 +161,24 @@ export const DEFAULT_BRANDING_LAYOUT: BrandingLayoutConfig = {
   cardRadiusPx: 16,
   iconScale: 1,
   imageFit: "cover",
-  bgOpacity: 0.35,
-  bgBlurPx: 0,
+  bgOpacity: 0.55,
+  bgBlurPx: 8,
   bgContrast: 100,
   categoryStyles: {},
 };
 
 export const EXTENDED_ROLE_LABELS: Record<ExtendedRoleKey, string> = {
-  super_admin: "مدير عام / صاحب المكان",
-  store_admin: "منسق المتجر والبراندنج",
-  tickets_admin: "مشرف الصيانة والعهدة",
-  branch_manager: "سيلز وعمولات",
-  sales: "سيلز وعمولات",
-  storekeeper: "أمين مخزن",
-  technician: "فني صيانة",
+  general_manager: "المدير العام",
+  branch_manager: "مدير فرع",
+  maintenance_supervisor: "مشرف الصيانة",
+  warehouse_keeper: "أمين المخزن",
+  sales: "السيلز والعمولات",
+  website_coordinator: "منسق الموقع والمحتوى",
   custom: "صلاحيات مخصصة",
 };
 
 export const CUSTODY_STATUS_LABELS: Record<CustodyStatus, string> = {
-  in_use: "قيد التركيب / بعهدة الفني",
+  in_use: "قيد الصيانة / بعهدة المشرف",
   installed: "تم التركيب بنجاح",
   returned_ok: "مرتجعة سليمة للمخزن",
   defective: "مرتجعة عيب مصنع",
@@ -159,13 +186,14 @@ export const CUSTODY_STATUS_LABELS: Record<CustodyStatus, string> = {
 };
 
 const DEFAULT_ROLE_BY_CODE: Record<string, ExtendedRoleKey> = {
-  "EMP-001": "super_admin",
-  "EMP-002": "store_admin",
-  "EMP-003": "tickets_admin",
-  "EMP-005": "storekeeper",
-  "EMP-006": "technician",
-  "EMP-007": "technician",
-  "EMP-008": "technician",
+  "EMP-001": "general_manager",
+  "EMP-002": "website_coordinator",
+  "EMP-003": "maintenance_supervisor",
+  "EMP-004": "branch_manager",
+  "EMP-005": "warehouse_keeper",
+  "EMP-006": "maintenance_supervisor",
+  "EMP-007": "maintenance_supervisor",
+  "EMP-008": "maintenance_supervisor",
   "EMP-009": "sales",
 };
 
@@ -192,15 +220,21 @@ export function getCurrentMonthKey(date = new Date()): string {
 }
 
 export function normalizeRoleKey(roleKey?: string): ExtendedRoleKey {
+  if (!roleKey) return "sales";
+  if (roleKey === "super_admin" || roleKey === "general_manager") return "general_manager";
+  if (roleKey === "branch_manager") return "branch_manager";
   if (
-    !roleKey ||
-    roleKey === "reception" ||
-    roleKey === "cashier" ||
-    roleKey === "branch_manager"
+    roleKey === "tickets_admin" ||
+    roleKey === "maintenance_supervisor" ||
+    roleKey === "technician"
   ) {
-    return roleKey === "branch_manager" ? "sales" : "technician";
+    return "maintenance_supervisor";
   }
-  return roleKey as ExtendedRoleKey;
+  if (roleKey === "storekeeper" || roleKey === "warehouse_keeper") return "warehouse_keeper";
+  if (roleKey === "store_admin" || roleKey === "website_coordinator") return "website_coordinator";
+  if (roleKey === "sales" || roleKey === "reception" || roleKey === "cashier") return "sales";
+  if (roleKey === "custom") return "custom";
+  return "sales";
 }
 
 export function resolveRoleKeyForUser(
@@ -210,25 +244,21 @@ export function resolveRoleKeyForUser(
   const code = user.employeeCode.toUpperCase();
   const metaRole = metaMap[code]?.roleKey;
   if (metaRole) return normalizeRoleKey(metaRole);
+  if (user.role) return normalizeRoleKey(user.role);
   if (DEFAULT_ROLE_BY_CODE[code]) return DEFAULT_ROLE_BY_CODE[code];
-  if (user.role === "super_admin") return "super_admin";
-  if (user.role === "store_admin") return "store_admin";
-  if (user.role === "tickets_admin") return "tickets_admin";
-  return "technician";
+  return "sales";
 }
 
 export function getStaffMetaMap(): Record<string, StaffMeta> {
-  const raw = readStorageJson<Record<string, StaffMeta>>(
-    STAFF_META_STORAGE_KEY,
-    {}
-  );
+  const raw = readStorageJson<Record<string, StaffMeta>>(STAFF_META_STORAGE_KEY, {});
   const normalized: Record<string, StaffMeta> = {};
   for (const [code, meta] of Object.entries(raw)) {
     const upper = code.toUpperCase();
-    if (upper === "EMP-004") continue;
     normalized[upper] = {
       ...meta,
       roleKey: normalizeRoleKey(meta?.roleKey || DEFAULT_ROLE_BY_CODE[upper]),
+      secondaryRoles: (meta?.secondaryRoles || []).map((r) => normalizeRoleKey(r)),
+      branchId: meta?.branchId || "BR-01",
       commissionRate: Number(meta?.commissionRate) || 0,
     };
   }
@@ -241,16 +271,15 @@ export function saveStaffMeta(employeeCode: string, meta: StaffMeta): void {
   current[upper] = {
     ...meta,
     roleKey: normalizeRoleKey(meta.roleKey || DEFAULT_ROLE_BY_CODE[upper]),
+    secondaryRoles: (meta.secondaryRoles || []).map((r) => normalizeRoleKey(r)),
+    branchId: meta.branchId || current[upper]?.branchId || "BR-01",
     commissionRate: Math.max(0, Math.min(100, Number(meta.commissionRate) || 0)),
   };
   writeStorageJson(STAFF_META_STORAGE_KEY, current, "staff-updated");
 }
 
 export function getBrandingLayout(): BrandingLayoutConfig {
-  const raw = readStorageJson<Partial<BrandingLayoutConfig>>(
-    BRANDING_LAYOUT_STORAGE_KEY,
-    {}
-  );
+  const raw = readStorageJson<Partial<BrandingLayoutConfig>>(BRANDING_LAYOUT_STORAGE_KEY, {});
   return {
     ...DEFAULT_BRANDING_LAYOUT,
     ...raw,
@@ -298,6 +327,15 @@ export function savePendingSheetDrafts(list: PendingSheetDraft[]): void {
   writeStorageJson(PENDING_DRAFTS_STORAGE_KEY, list.slice(0, 100), "inventory-updated");
 }
 
+export function getStockTransfers(): StockTransferRequest[] {
+  const list = readStorageJson<StockTransferRequest[]>(STOCK_TRANSFERS_STORAGE_KEY, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function saveStockTransfers(list: StockTransferRequest[]): void {
+  writeStorageJson(STOCK_TRANSFERS_STORAGE_KEY, list.slice(0, 200), "inventory-updated");
+}
+
 export function getSalesLedger(): SalesEntry[] {
   const list = readStorageJson<SalesEntry[]>(SALES_LEDGER_STORAGE_KEY, []);
   return Array.isArray(list) ? list : [];
@@ -315,6 +353,7 @@ export function recordSaleEntry(
   const cleanRate = Math.max(0, Math.min(100, Number(commissionRate) || 0));
   const entry: SalesEntry = {
     id: `sale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    branchId: actor.branchId || "BR-01",
     sellerCode: actor.employeeCode,
     sellerName: actor.name,
     itemName: itemName.trim() || "عملية بيع",
@@ -331,66 +370,22 @@ export function recordSaleEntry(
   return entry;
 }
 
-export function toggleSaleStatus(
-  saleId: string,
-  status: "confirmed" | "pending"
-): void {
-  const next = getSalesLedger().map((s) =>
-    s.id === saleId ? { ...s, status } : s
-  );
+export function toggleSaleStatus(saleId: string, status: "confirmed" | "pending"): void {
+  const next = getSalesLedger().map((s) => (s.id === saleId ? { ...s, status } : s));
   writeStorageJson(SALES_LEDGER_STORAGE_KEY, next, "sales-updated");
 }
 
 export function mapExtendedRoleToBase(roleKey: ExtendedRoleKey): AdminRole {
-  const key = normalizeRoleKey(roleKey);
-  if (key === "super_admin") return "super_admin";
-  if (key === "store_admin") return "store_admin";
-  if (key === "tickets_admin" || key === "technician") return "tickets_admin";
-  return "custom";
+  return normalizeAdminRole(roleKey);
 }
 
 export function buildPermissionsForExtendedRole(
   roleKey: ExtendedRoleKey,
-  basePerms: AdminPermissions
+  basePerms: AdminPermissions,
+  secondaryRoles: ExtendedRoleKey[] = []
 ): AdminPermissions {
   const key = normalizeRoleKey(roleKey);
-  if (key === "super_admin") {
-    return {
-      canManageSettings: true,
-      canManageStore: true,
-      canManageTickets: true,
-      canManageUsers: true,
-      canViewAuditLog: true,
-    };
-  }
-  if (key === "store_admin") {
-    return {
-      canManageSettings: true,
-      canManageStore: true,
-      canManageTickets: false,
-      canManageUsers: false,
-      canViewAuditLog: false,
-    };
-  }
-  if (key === "storekeeper" || key === "sales") {
-    return {
-      canManageSettings: false,
-      canManageStore: false,
-      canManageTickets: false,
-      canManageUsers: false,
-      canViewAuditLog: false,
-    };
-  }
-  if (key === "technician" || key === "tickets_admin") {
-    return {
-      canManageSettings: false,
-      canManageStore: false,
-      canManageTickets: true,
-      canManageUsers: false,
-      canViewAuditLog: false,
-    };
-  }
-  return basePerms;
+  return mergePermissionsWithSecondaryRoles(key, secondaryRoles, basePerms);
 }
 
 export function getEffectivePermissions(
@@ -398,8 +393,9 @@ export function getEffectivePermissions(
   metaMap: Record<string, StaffMeta>
 ): AdminPermissions {
   const roleKey = resolveRoleKeyForUser(user, metaMap);
+  const secondary = metaMap[user.employeeCode.toUpperCase()]?.secondaryRoles || [];
   if (!roleKey || roleKey === "custom") return user.permissions;
-  return buildPermissionsForExtendedRole(roleKey, user.permissions);
+  return buildPermissionsForExtendedRole(roleKey, user.permissions, secondary);
 }
 
 export function getStaffDisplayRole(
@@ -407,7 +403,11 @@ export function getStaffDisplayRole(
   metaMap: Record<string, StaffMeta>
 ): string {
   const roleKey = resolveRoleKeyForUser(user, metaMap);
-  return EXTENDED_ROLE_LABELS[roleKey] || EXTENDED_ROLE_LABELS[user.role] || user.role;
+  const primaryLabel = EXTENDED_ROLE_LABELS[roleKey] || user.role;
+  const secondary = metaMap[user.employeeCode.toUpperCase()]?.secondaryRoles || [];
+  if (secondary.length === 0) return primaryLabel;
+  const secLabels = secondary.map((r) => EXTENDED_ROLE_LABELS[r]).filter(Boolean);
+  return `${primaryLabel} + ${secLabels.join(" + ")}`;
 }
 
 function splitCsvLine(line: string, delimiter: string): string[] {
@@ -432,7 +432,8 @@ function splitCsvLine(line: string, delimiter: string): string[] {
 export function parseSheetToInventory(
   rawText: string,
   defaultCategory: string,
-  fallbackImage: string
+  fallbackImage: string,
+  branchId = "BR-01"
 ): InventorySheetItem[] {
   const lines = rawText
     .split(/\r?\n/)
@@ -458,8 +459,7 @@ export function parseSheetToInventory(
     const name = (cols[0] || "").replace(/^"|"$/g, "");
     const retailPrice = Number((cols[1] || "0").replace(/[^0-9.]/g, "")) || 0;
     const wholesalePrice =
-      Number((cols[2] || String(retailPrice)).replace(/[^0-9.]/g, "")) ||
-      retailPrice;
+      Number((cols[2] || String(retailPrice)).replace(/[^0-9.]/g, "")) || retailPrice;
     const quantity = Math.max(0, Number((cols[3] || "1").replace(/[^0-9.]/g, "")) || 0);
     const category = (cols[4] || defaultCategory).replace(/^"|"$/g, "");
     const image = (cols[5] || fallbackImage).replace(/^"|"$/g, "");
@@ -468,6 +468,7 @@ export function parseSheetToInventory(
     if (!name) return;
     parsed.push({
       id: `inv-${baseId}-${idx}`,
+      branchId,
       name,
       retailPrice,
       wholesalePrice,
@@ -502,9 +503,7 @@ export function computePriceDiffs(
   return diffs.slice(0, 20);
 }
 
-export function inventoryToStoreProducts(
-  items: InventorySheetItem[]
-): Product[] {
+export function inventoryToStoreProducts(items: InventorySheetItem[]): Product[] {
   const base = Date.now();
   return items.map((item, idx) => ({
     id: base + idx,

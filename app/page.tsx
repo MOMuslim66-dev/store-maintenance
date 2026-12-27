@@ -1,11 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import {
-  Ticket,
-  getAllTickets,
-  normalizeTicketId,
-} from "@/lib/ticketsStorage";
+import { Ticket, getAllTickets, normalizeTicketId } from "@/lib/ticketsStorage";
 import {
   DEFAULT_BG_IMAGE,
   FONT_FAMILY_MAP,
@@ -16,9 +12,40 @@ import {
   getProducts,
   getSiteSettings,
 } from "@/lib/storeStorage";
+import {
+  BRANDING_FONT_CSS,
+  BrandingLayoutConfig,
+  DEFAULT_BRANDING_LAYOUT,
+  getBrandingLayout,
+} from "@/lib/staffSystem";
 
 const FALLBACK_IMAGE =
   "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=900&q=80";
+
+const DESIGN_EXT_KEY = "bebo_masr_design_studio_v1";
+
+interface CustomFontAsset {
+  id: string;
+  name: string;
+  source: "online" | "local";
+  urlOrData: string;
+}
+
+interface PublicDesignExt {
+  logoUrl?: string;
+  useLogoInsteadOfName?: boolean;
+  siteNameColor?: string;
+  headerStripColor?: string;
+  announcementStripColor?: string;
+  announcementText?: string;
+  cartBgColor?: string;
+  cartTextColor?: string;
+  iconAccentColor?: string;
+  bgContrast?: number;
+  bgDimness?: number;
+  bgBlurPx?: number;
+  customFonts?: CustomFontAsset[];
+}
 
 const CONTACT_INFO = {
   whatsappNumber: "201000000000",
@@ -59,6 +86,16 @@ function TikTokIcon() {
   );
 }
 
+function readDesignExt(): PublicDesignExt {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(DESIGN_EXT_KEY);
+    return raw ? (JSON.parse(raw) as PublicDesignExt) : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function StoreAndMaintenancePage() {
   const [activeTab, setActiveTab] = useState<"store" | "maintenance">("store");
 
@@ -68,6 +105,8 @@ export default function StoreAndMaintenancePage() {
     fontFamily: "cairo",
     fontSize: "md",
   });
+  const [branding, setBranding] = useState<BrandingLayoutConfig>(DEFAULT_BRANDING_LAYOUT);
+  const [designExt, setDesignExt] = useState<PublicDesignExt>({});
 
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
@@ -84,10 +123,14 @@ export default function StoreAndMaintenancePage() {
   useEffect(() => {
     const loadStore = () => {
       const loadedSettings = getSiteSettings();
+      const loadedBranding = getBrandingLayout();
+      const loadedExt = readDesignExt();
       const loadedProducts = getProducts();
       const loadedCategories = getCategories();
 
       setSettings(loadedSettings);
+      setBranding(loadedBranding);
+      setDesignExt(loadedExt);
       setProducts(loadedProducts);
       setCategories(loadedCategories);
       setSelectedCategory((prev) =>
@@ -98,9 +141,11 @@ export default function StoreAndMaintenancePage() {
     loadStore();
     window.addEventListener("storage", loadStore);
     window.addEventListener("store-updated", loadStore);
+    window.addEventListener("design-ext-updated", loadStore);
     return () => {
       window.removeEventListener("storage", loadStore);
       window.removeEventListener("store-updated", loadStore);
+      window.removeEventListener("design-ext-updated", loadStore);
     };
   }, []);
 
@@ -113,9 +158,7 @@ export default function StoreAndMaintenancePage() {
       const existing = prev.find((item) => item.product.id === product.id);
       if (existing) {
         return prev.map((item) =>
-          item.product.id === product.id
-            ? { ...item, qty: item.qty + 1 }
-            : item
+          item.product.id === product.id ? { ...item, qty: item.qty + 1 } : item
         );
       }
       return [...prev, { product, qty: 1 }];
@@ -126,9 +169,7 @@ export default function StoreAndMaintenancePage() {
     setCart((prev) =>
       prev
         .map((item) =>
-          item.product.id === productId
-            ? { ...item, qty: item.qty + delta }
-            : item
+          item.product.id === productId ? { ...item, qty: item.qty + delta } : item
         )
         .filter((item) => item.qty > 0)
     );
@@ -139,10 +180,7 @@ export default function StoreAndMaintenancePage() {
   };
 
   const cartCount = cart.reduce((sum, item) => sum + item.qty, 0);
-  const cartTotal = cart.reduce(
-    (sum, item) => sum + item.product.price * item.qty,
-    0
-  );
+  const cartTotal = cart.reduce((sum, item) => sum + item.product.price * item.qty, 0);
 
   const handleTrackSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -205,15 +243,146 @@ export default function StoreAndMaintenancePage() {
     },
   ];
 
+  const categoriesBar = (
+    <div className="rounded-2xl border border-white/15 bg-[#12141a]/90 p-3 backdrop-blur-xl">
+      <p className="px-3 py-2 text-xs font-extrabold tracking-wider text-zinc-400">
+        الأقسام
+      </p>
+      <div
+        className={`flex gap-2 overflow-x-auto pb-1 ${
+          branding.categoriesPosition === "top"
+            ? "lg:flex-col lg:overflow-visible lg:pb-0"
+            : "flex-wrap"
+        }`}
+      >
+        {categories.map((category) => {
+          const active = selectedCategory === category;
+          const count = products.filter((p) => p.category === category).length;
+          const catStyle = branding.categoryStyles?.[category];
+          return (
+            <button
+              key={category}
+              type="button"
+              onClick={() => setSelectedCategory(category)}
+              style={
+                !active && catStyle
+                  ? {
+                      fontFamily: BRANDING_FONT_CSS[catStyle.fontFamily],
+                      color: catStyle.color,
+                    }
+                  : undefined
+              }
+              className={`flex shrink-0 items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-extrabold transition ${
+                active
+                  ? "bg-white text-zinc-950 shadow-lg shadow-white/10"
+                  : "border border-white/5 bg-white/[0.03] text-zinc-200 hover:border-white/20 hover:bg-white/[0.08]"
+              }`}
+            >
+              <span>{category}</span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                  active ? "bg-zinc-950/15 text-zinc-950" : "bg-white/10 text-zinc-300"
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const productsGrid =
+    visibleProducts.length === 0 ? (
+      <div className="rounded-2xl border border-white/10 bg-[#12141a]/90 p-12 text-center text-zinc-300 backdrop-blur-sm">
+        لا توجد منتجات في هذا القسم حالياً.
+      </div>
+    ) : (
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-3">
+        {visibleProducts.map((product) => (
+          <article
+            key={product.id}
+            style={{ borderRadius: `${branding.cardRadiusPx}px` }}
+            className="group flex flex-col overflow-hidden border border-white/10 bg-[#12141a]/90 backdrop-blur-sm transition-all duration-300 hover:border-white/25"
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewProduct(product)}
+              style={{ height: `${branding.productImageHeightPx}px` }}
+              className="relative block w-full overflow-hidden bg-zinc-950 text-right"
+              aria-label={`معاينة ${product.name}`}
+            >
+              <img
+                src={product.image || FALLBACK_IMAGE}
+                alt={product.name}
+                onError={(e) => {
+                  e.currentTarget.src = FALLBACK_IMAGE;
+                }}
+                style={{ objectFit: branding.imageFit }}
+                className="h-full w-full transition-transform duration-700 ease-out group-hover:scale-110"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
+              <span className="pointer-events-none absolute right-3 bottom-3 rounded-full border border-white/15 bg-black/75 px-3.5 py-1 text-xs font-semibold text-white backdrop-blur-md">
+                معاينة
+              </span>
+            </button>
+
+            <div className="flex flex-1 flex-col justify-between p-5">
+              <div>
+                <span className="text-xs font-semibold text-zinc-400">
+                  {product.category}
+                </span>
+                <h2 className="mt-1.5 text-xl font-bold text-white">{product.name}</h2>
+              </div>
+
+              <div className="mt-6 flex items-center justify-between border-t border-white/10 pt-4">
+                <span className="text-lg font-extrabold text-white">
+                  {product.price} ج.م
+                </span>
+                <button
+                  onClick={() => handleAddToCart(product)}
+                  className="rounded-full bg-white px-5 py-2 text-sm font-bold text-zinc-950 transition hover:bg-zinc-200 active:scale-95"
+                >
+                  أضف للسلة
+                </button>
+              </div>
+            </div>
+          </article>
+        ))}
+      </div>
+    );
+
+  const bgBlur = designExt.bgBlurPx ?? branding.bgBlurPx;
+  const bgContrast = designExt.bgContrast ?? branding.bgContrast;
+  const bgDimness = designExt.bgDimness ?? 0.65;
+
   return (
     <div
       dir="rtl"
       style={{
-        fontFamily: FONT_FAMILY_MAP[settings.fontFamily],
+        fontFamily:
+          BRANDING_FONT_CSS[branding.fontFamily] || FONT_FAMILY_MAP[settings.fontFamily],
         fontSize: FONT_SIZE_MAP[settings.fontSize],
       }}
       className="relative min-h-screen overflow-x-hidden bg-[#0b0c10] text-zinc-100 selection:bg-zinc-100 selection:text-zinc-950"
     >
+      {Array.isArray(designExt.customFonts) && designExt.customFonts.length > 0 && (
+        <style>{`
+          ${designExt.customFonts
+            .map(
+              (f) => `
+            @font-face {
+              font-family: '${f.name.replace(/'/g, "")}';
+              src: url('${f.urlOrData}');
+              font-display: swap;
+            }
+          `
+            )
+            .join("\n")}
+        `}</style>
+      )}
+
       <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <img
           src={settings.bgImage || DEFAULT_BG_IMAGE}
@@ -222,17 +391,49 @@ export default function StoreAndMaintenancePage() {
           onError={(e) => {
             e.currentTarget.src = DEFAULT_BG_IMAGE;
           }}
-          className="h-full w-full scale-105 object-cover opacity-55 blur-md"
+          style={{
+            opacity: branding.bgOpacity,
+            filter: `blur(${bgBlur}px) contrast(${bgContrast}%)`,
+          }}
+          className="h-full w-full scale-105 object-cover"
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-[#0b0c10]/65 via-[#0b0c10]/60 to-[#0b0c10]/90" />
+        <div
+          style={{
+            backgroundColor: `rgba(11, 12, 16, ${Math.min(0.95, Math.max(0.1, bgDimness))})`,
+          }}
+          className="absolute inset-0"
+        />
       </div>
 
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0b0c10]/80 backdrop-blur-xl">
+      {designExt.announcementText?.trim() && (
+        <div
+          style={{ backgroundColor: designExt.announcementStripColor || "#18181b" }}
+          className="relative z-30 border-b border-white/10 px-4 py-2 text-center text-xs font-bold text-white"
+        >
+          {designExt.announcementText}
+        </div>
+      )}
+
+      <header
+        style={{ backgroundColor: designExt.headerStripColor || "rgba(11, 12, 16, 0.8)" }}
+        className="sticky top-0 z-30 border-b border-white/10 backdrop-blur-xl"
+      >
         <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-4">
           <div className="flex flex-wrap items-center gap-5">
-            <span className="text-lg font-black tracking-widest text-white uppercase sm:text-xl">
-              {settings.siteName}
-            </span>
+            {designExt.useLogoInsteadOfName && designExt.logoUrl ? (
+              <img
+                src={designExt.logoUrl}
+                alt={settings.siteName}
+                className="h-9 w-auto max-w-[160px] object-contain"
+              />
+            ) : (
+              <span
+                style={{ color: designExt.siteNameColor || "#ffffff" }}
+                className="text-lg font-black tracking-widest uppercase sm:text-xl"
+              >
+                {settings.siteName}
+              </span>
+            )}
             <nav className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] p-1">
               <button
                 onClick={() => setActiveTab("store")}
@@ -263,6 +464,10 @@ export default function StoreAndMaintenancePage() {
           {activeTab === "store" && (
             <button
               onClick={() => setIsCartOpen(true)}
+              style={{
+                backgroundColor: designExt.cartBgColor || undefined,
+                color: designExt.cartTextColor || undefined,
+              }}
               className="flex items-center gap-2.5 rounded-full border border-white/15 bg-white/[0.05] px-5 py-2 text-sm font-bold text-white transition hover:border-white/40 hover:bg-white/[0.1]"
             >
               <span>السلة</span>
@@ -277,7 +482,13 @@ export default function StoreAndMaintenancePage() {
       <main className="relative z-10 mx-auto max-w-6xl px-5 py-12">
         {activeTab === "store" ? (
           <section>
-            <div className="mb-8 border-b border-white/10 pb-7">
+            <div
+              style={{
+                textAlign: branding.headingAlign,
+                transform: `translateY(${branding.headingOffsetY}px)`,
+              }}
+              className="mb-8 border-b border-white/10 pb-7"
+            >
               <p className="text-xs font-bold tracking-[0.2em] text-zinc-300 uppercase">
                 {settings.siteName} STORE
               </p>
@@ -286,106 +497,26 @@ export default function StoreAndMaintenancePage() {
               </h1>
             </div>
 
-            <div className="grid grid-cols-1 gap-8 lg:grid-cols-[260px_1fr]">
-              <aside className="h-fit lg:sticky lg:top-24">
-                <div className="rounded-2xl border border-white/15 bg-[#12141a]/90 p-3 backdrop-blur-xl">
-                  <p className="px-3 py-2 text-xs font-extrabold tracking-wider text-zinc-400">
-                    الأقسام
-                  </p>
-                  <div className="flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
-                    {categories.map((category) => {
-                      const active = selectedCategory === category;
-                      const count = products.filter(
-                        (p) => p.category === category
-                      ).length;
-                      return (
-                        <button
-                          key={category}
-                          type="button"
-                          onClick={() => setSelectedCategory(category)}
-                          className={`flex shrink-0 items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-extrabold transition ${
-                            active
-                              ? "bg-white text-zinc-950 shadow-lg shadow-white/10"
-                              : "border border-white/5 bg-white/[0.03] text-zinc-200 hover:border-white/20 hover:bg-white/[0.08]"
-                          }`}
-                        >
-                          <span>{category}</span>
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                              active
-                                ? "bg-zinc-950/15 text-zinc-950"
-                                : "bg-white/10 text-zinc-300"
-                            }`}
-                          >
-                            {count}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </aside>
-
-              <div>
-                {visibleProducts.length === 0 ? (
-                  <div className="rounded-2xl border border-white/10 bg-[#12141a]/90 p-12 text-center text-zinc-300 backdrop-blur-sm">
-                    لا توجد منتجات في هذا القسم حالياً.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-3">
-                    {visibleProducts.map((product) => (
-                      <article
-                        key={product.id}
-                        className="group flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#12141a]/90 backdrop-blur-sm transition-all duration-300 hover:border-white/25"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setPreviewProduct(product)}
-                          className="relative block aspect-[4/3] w-full overflow-hidden bg-zinc-950 text-right"
-                          aria-label={`معاينة ${product.name}`}
-                        >
-                          <img
-                            src={product.image || FALLBACK_IMAGE}
-                            alt={product.name}
-                            onError={(e) => {
-                              e.currentTarget.src = FALLBACK_IMAGE;
-                            }}
-                            className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-110"
-                          />
-                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
-                          <span className="pointer-events-none absolute right-3 bottom-3 rounded-full border border-white/15 bg-black/75 px-3.5 py-1 text-xs font-semibold text-white backdrop-blur-md">
-                            معاينة
-                          </span>
-                        </button>
-
-                        <div className="flex flex-1 flex-col justify-between p-5">
-                          <div>
-                            <span className="text-xs font-semibold text-zinc-400">
-                              {product.category}
-                            </span>
-                            <h2 className="mt-1.5 text-xl font-bold text-white">
-                              {product.name}
-                            </h2>
-                          </div>
-
-                          <div className="mt-6 flex items-center justify-between border-t border-white/10 pt-4">
-                            <span className="text-lg font-extrabold text-white">
-                              {product.price} ج.م
-                            </span>
-                            <button
-                              onClick={() => handleAddToCart(product)}
-                              className="rounded-full bg-white px-5 py-2 text-sm font-bold text-zinc-950 transition hover:bg-zinc-200 active:scale-95"
-                            >
-                              أضف للسلة
-                            </button>
-                          </div>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
+            {branding.categoriesPosition === "top" && (
+              <div className="grid grid-cols-1 gap-8 lg:grid-cols-[260px_1fr]">
+                <aside className="h-fit lg:sticky lg:top-24">{categoriesBar}</aside>
+                <div>{productsGrid}</div>
               </div>
-            </div>
+            )}
+
+            {branding.categoriesPosition === "middle" && (
+              <div className="space-y-8">
+                {categoriesBar}
+                {productsGrid}
+              </div>
+            )}
+
+            {branding.categoriesPosition === "bottom" && (
+              <div className="space-y-8">
+                {productsGrid}
+                {categoriesBar}
+              </div>
+            )}
           </section>
         ) : (
           <section className="mx-auto max-w-2xl">
@@ -393,9 +524,7 @@ export default function StoreAndMaintenancePage() {
               <p className="text-xs font-bold tracking-[0.2em] text-zinc-400 uppercase">
                 {settings.siteName} SERVICE
               </p>
-              <h1 className="mt-2 text-4xl font-extrabold text-white">
-                تتبع الصيانة
-              </h1>
+              <h1 className="mt-2 text-4xl font-extrabold text-white">تتبع الصيانة</h1>
               <p className="mt-2 text-base text-zinc-400">
                 أدخل رقم الإيصال لعرض حالة الجهاز.
               </p>
@@ -434,19 +563,14 @@ export default function StoreAndMaintenancePage() {
                 <h2 className="mt-4 text-2xl font-extrabold text-white">
                   {currentTicket.device}
                 </h2>
-                <p className="mt-2 text-base text-zinc-300">
-                  {currentTicket.note}
-                </p>
+                <p className="mt-2 text-base text-zinc-300">{currentTicket.note}</p>
               </div>
             )}
 
             {notFoundId && (
               <div className="mt-6 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5 text-base text-zinc-300 backdrop-blur-sm">
                 لا يوجد سجل مطابق للرقم{" "}
-                <span className="font-mono font-bold text-white">
-                  #{notFoundId}
-                </span>
-                .
+                <span className="font-mono font-bold text-white">#{notFoundId}</span>.
               </div>
             )}
 
@@ -455,9 +579,7 @@ export default function StoreAndMaintenancePage() {
                 <h2 className="text-xl font-extrabold text-white">
                   تواصل مع {settings.siteName}
                 </h2>
-                <span className="font-mono text-xs text-zinc-400">
-                  {ticketRef}
-                </span>
+                <span className="font-mono text-xs text-zinc-400">{ticketRef}</span>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -475,9 +597,7 @@ export default function StoreAndMaintenancePage() {
                       {ch.icon}
                     </span>
                     <div className="min-w-0">
-                      <p className="text-base font-extrabold text-white">
-                        {ch.name}
-                      </p>
+                      <p className="text-base font-extrabold text-white">{ch.name}</p>
                       <p className="text-sm text-zinc-400">{ch.subtitle}</p>
                     </div>
                   </a>
@@ -507,9 +627,7 @@ export default function StoreAndMaintenancePage() {
             />
             <div className="flex items-center justify-between gap-4 border-t border-white/10 p-5">
               <div>
-                <h3 className="text-lg font-bold text-white">
-                  {previewProduct.name}
-                </h3>
+                <h3 className="text-lg font-bold text-white">{previewProduct.name}</h3>
                 <p className="text-base font-semibold text-zinc-300">
                   {previewProduct.price} ج.م
                 </p>
@@ -567,9 +685,7 @@ export default function StoreAndMaintenancePage() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <p className="text-base font-bold text-white">
-                            {product.name}
-                          </p>
+                          <p className="text-base font-bold text-white">{product.name}</p>
                           <p className="mt-0.5 text-sm text-zinc-400">
                             {product.price} ج.م للقطعة
                           </p>

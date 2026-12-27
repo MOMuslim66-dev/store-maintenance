@@ -1,7 +1,54 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AdminPermissions,
+  AdminRole,
+  AdminChangeNote,
+  AuditLogEntry,
+  AuditPurgeRange,
+  BranchInfo,
+  LeaveRequest,
+  LeaveStatus,
+  LeaveType,
+  PasswordResetRequest,
+  StaffUser,
+  WorkSession,
+  addAdminChangeNote,
+  addBranch,
+  cancelLeaveRequest,
+  changeOwnPassword,
+  deleteLeaveRequest,
+  deleteStaffUser,
+  flushSyncQueue,
+  getAdminChangeNotes,
+  getAuditLogs,
+  getBranches,
+  getCurrentStaff,
+  getLeaveRequests,
+  getPermissionsForRole,
+  getResetRequests,
+  getStaffUsers,
+  getSyncQueueCount,
+  getWorkSessions,
+  isGeneralManagerUser,
+  isOnlineNow,
+  loginStaff,
+  logoutStaff,
+  mergePermissionsWithSecondaryRoles,
+  normalizeAdminRole,
+  purgeAuditLogsByRange,
+  recordAudit,
+  rejectPasswordReset,
+  requestPasswordReset,
+  resolvePasswordReset,
+  returnLeaveToPending,
+  reviewLeaveRequest,
+  saveBranches,
+  saveStaffUsers,
+  submitLeaveRequest,
+  updateLeaveRequest,
+} from "@/lib/authStorage";
 import {
   Ticket,
   deleteStoredTicket,
@@ -11,12 +58,10 @@ import {
 } from "@/lib/ticketsStorage";
 import {
   DEFAULT_BG_IMAGE,
-  DEFAULT_PRODUCTS,
   FONT_FAMILY_MAP,
   FONT_SIZE_MAP,
-  FontFamilyKey,
-  FontSizeKey,
   Product,
+  SiteSettings,
   deleteCategory,
   deleteProduct,
   getCategories,
@@ -29,50 +74,9 @@ import {
   upsertProduct,
 } from "@/lib/storeStorage";
 import {
-  AdminChangeNote,
-  AdminPermissions,
-  AdminRole,
-  AuditLogEntry,
-  AuditPurgeRange,
-  LeaveRequest,
-  LeaveType,
-  PasswordResetRequest,
-  StaffUser,
-  WorkSession,
-  addAdminChangeNote,
-  cancelLeaveRequest,
-  deleteStaffUser,
-  flushSyncQueue,
-  getAdminChangeNotes,
-  getAuditLogs,
-  getCurrentStaff,
-  getLeaveRequests,
-  getPermissionsForRole,
-  getResetRequests,
-  getStaffUsers,
-  getSyncQueueCount,
-  getWorkSessions,
-  heartbeatWorkSession,
-  isOnlineNow,
-  loginStaff,
-  logoutStaff,
-  purgeAuditLogsByRange,
-  recordAudit,
-  rejectPasswordReset,
-  requestPasswordReset,
-  resolvePasswordReset,
-  returnLeaveToPending,
-  reviewLeaveRequest,
-  saveStaffUsers,
-  submitLeaveRequest,
-  updateLeaveRequest,
-} from "@/lib/authStorage";
-import {
   BRANDING_FONT_CSS,
-  BrandingFontKey,
   BrandingLayoutConfig,
   CUSTODY_STATUS_LABELS,
-  CategoryPositionKey,
   CustodyStatus,
   DEFAULT_BRANDING_LAYOUT,
   EXTENDED_ROLE_LABELS,
@@ -82,6 +86,7 @@ import {
   SalesEntry,
   SparePartCustody,
   StaffMeta,
+  StockTransferRequest,
   buildPermissionsForExtendedRole,
   computePriceDiffs,
   getAccessoriesInventory,
@@ -94,8 +99,8 @@ import {
   getSparePartsInventory,
   getStaffDisplayRole,
   getStaffMetaMap,
+  getStockTransfers,
   inventoryToStoreProducts,
-  mapExtendedRoleToBase,
   parseSheetToInventory,
   recordSaleEntry,
   resolveRoleKeyForUser,
@@ -105,3007 +110,2598 @@ import {
   saveSpareCustodyList,
   saveSparePartsInventory,
   saveStaffMeta,
+  saveStockTransfers,
   toGoogleSheetsCsvUrl,
   toggleSaleStatus,
 } from "@/lib/staffSystem";
 
 type AdminSection =
-  | "overview"
+  | "dashboard"
   | "store"
-  | "sales"
   | "tickets"
-  | "instructions"
+  | "warehouse"
+  | "sales"
+  | "settings"
+  | "users"
   | "leaves"
-  | "resets"
-  | "staff"
-  | "changes"
   | "audit";
 
-const QUICK_STATUSES = [
-  "جاري الفحص",
-  "قيد الإصلاح",
-  "بانتظار قطع غيار",
-  "جاهز للاستلام",
-];
+type StoreSubTab = "products" | "categories";
+type SettingsSubTab = "design" | "branding" | "branches";
+type UsersSubTab = "employees" | "resets" | "sessions";
+type AuditSubTab = "logs" | "notes";
+
+interface CustomFontAsset {
+  id: string;
+  name: string;
+  source: "online" | "local";
+  urlOrData: string;
+}
+
+interface TargetCommissionRule {
+  defaultRate: number;
+  minTarget: number;
+  overrides: Record<string, { rate?: number; minTarget?: number }>;
+}
+
+interface SalesReturnAlert {
+  id: string;
+  invoiceNo: string;
+  itemName: string;
+  quantity: number;
+  reason: string;
+  sellerCode: string;
+  sellerName: string;
+  branchId: string;
+  received: boolean;
+  createdAt: string;
+}
+
+interface ExtendedDesignSettings {
+  logoUrl: string;
+  useLogoInsteadOfName: boolean;
+  siteNameColor: string;
+  siteNameSizePx: number;
+  siteNameFont: string;
+  themePrimaryColor: string;
+  themeSurfaceColor: string;
+  headerStripColor: string;
+  announcementStripColor: string;
+  announcementText: string;
+  cartBgColor: string;
+  cartTextColor: string;
+  iconAccentColor: string;
+  bgContrast: number;
+  bgDimness: number;
+  bgBlurPx: number;
+  trackingLayout: "card" | "timeline" | "split";
+  trackingAccentColor: string;
+  trackingBgColor: string;
+  customFonts: CustomFontAsset[];
+}
+
+const DESIGN_EXT_STORAGE_KEY = "bebo_masr_design_studio_v1";
+const TARGET_RULES_KEY = "bebo_masr_target_commission_rules_v1";
+const SALES_RETURNS_KEY = "bebo_masr_sales_returns_v1";
+const SESSION_HEARTBEAT_KEY = "bebo_masr_session_heartbeat_v1";
+const GRACE_PERIOD_MS = 10 * 60 * 1000;
+
+const DEFAULT_DESIGN_EXT: ExtendedDesignSettings = {
+  logoUrl: "",
+  useLogoInsteadOfName: false,
+  siteNameColor: "#ffffff",
+  siteNameSizePx: 22,
+  siteNameFont: "Cairo",
+  themePrimaryColor: "#ffffff",
+  themeSurfaceColor: "#12141a",
+  headerStripColor: "#0b0c10",
+  announcementStripColor: "#181b24",
+  announcementText: "شحن سريع + متابعة صيانة لحظية برقم التذكرة",
+  cartBgColor: "#12141a",
+  cartTextColor: "#f4f4f5",
+  iconAccentColor: "#34d399",
+  bgContrast: 100,
+  bgDimness: 75,
+  bgBlurPx: 0,
+  trackingLayout: "timeline",
+  trackingAccentColor: "#34d399",
+  trackingBgColor: "#0b0c10",
+  customFonts: [],
+};
+
+const DEFAULT_TARGET_RULES: {
+  sales: TargetCommissionRule;
+  technicians: TargetCommissionRule;
+} = {
+  sales: { defaultRate: 5, minTarget: 20, overrides: {} },
+  technicians: { defaultRate: 8, minTarget: 15, overrides: {} },
+};
+
+function safeReadJson<T>(key: string, fallback: T): T {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return { ...fallback, ...(JSON.parse(raw) as Partial<T>) };
+  } catch {
+    return fallback;
+  }
+}
+
+function safeReadArray<T>(key: string): T[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadDesignExt(): ExtendedDesignSettings {
+  return safeReadJson<ExtendedDesignSettings>(DESIGN_EXT_STORAGE_KEY, DEFAULT_DESIGN_EXT);
+}
+
+function saveDesignExt(data: ExtendedDesignSettings): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(DESIGN_EXT_STORAGE_KEY, JSON.stringify(data));
+    window.dispatchEvent(new Event("design-ext-updated"));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function buildCustomFontsCss(fonts: CustomFontAsset[]): string {
+  return fonts
+    .map((f) => {
+      const safeFamily = f.name.replace(/['"]/g, "").trim();
+      if (!safeFamily || !f.urlOrData) return "";
+      if (f.source === "online" && /fonts\.googleapis\.com|@font-face/i.test(f.urlOrData)) {
+        return "";
+      }
+      return `@font-face { font-family: '${safeFamily}'; src: url('${f.urlOrData}'); font-display: swap; }`;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+function purgeDeletedUserArtifacts<
+  TCustody extends { technicianCode: string; returnConfirmed?: boolean },
+  TSession extends { employeeCode: string },
+>(
+  deletedEmployeeCode: string,
+  options: {
+    custodyList: TCustody[];
+    sessions: TSession[];
+    purgeSessions?: boolean;
+  }
+) {
+  const code = deletedEmployeeCode.trim().toUpperCase();
+  const nextCustody = options.custodyList.filter(
+    (c) => c.technicianCode.toUpperCase() !== code || Boolean(c.returnConfirmed)
+  );
+  const nextSessions = options.purgeSessions
+    ? options.sessions.filter((s) => s.employeeCode.toUpperCase() !== code)
+    : options.sessions;
+  return { nextCustody, nextSessions };
+}
+
+function buildCommissionSummaryBySeller(
+  sales: SalesEntry[],
+  rule: TargetCommissionRule
+) {
+  const map = new Map<
+    string,
+    {
+      sellerName: string;
+      count: number;
+      totalSales: number;
+      confirmedSales: number;
+      confirmedComm: number;
+      pendingComm: number;
+      target: number;
+      reachedTarget: boolean;
+    }
+  >();
+
+  for (const s of sales) {
+    const code = (s.sellerCode || s.sellerName).toUpperCase();
+    const prev = map.get(code) || {
+      sellerName: s.sellerName,
+      count: 0,
+      totalSales: 0,
+      confirmedSales: 0,
+      confirmedComm: 0,
+      pendingComm: 0,
+      target: rule.overrides[code]?.minTarget ?? rule.minTarget,
+      reachedTarget: false,
+    };
+    prev.count += 1;
+    prev.totalSales += Number(s.amount) || 0;
+    if (s.status === "confirmed") prev.confirmedSales += Number(s.amount) || 0;
+    map.set(code, prev);
+  }
+
+  return Array.from(map.entries()).map(([code, data]) => {
+    const ov = rule.overrides[code];
+    const target = ov?.minTarget ?? rule.minTarget;
+    const rate = ov?.rate ?? rule.defaultRate;
+    const reachedTarget = data.count >= target;
+    const confirmedComm = reachedTarget ? Math.round((data.confirmedSales * rate) / 100) : 0;
+    const pendingComm = 0;
+    return {
+      code,
+      ...data,
+      target,
+      reachedTarget,
+      confirmedComm,
+      pendingComm,
+    };
+  });
+}
+
+function exportHrAndCommissionsCsv(
+  rows: {
+    code: string;
+    name: string;
+    firstLogin: string;
+    lastLogout: string;
+    activeHours: string;
+    targetStatus: string;
+    confirmedCommission: number;
+  }[],
+  monthKey: string
+) {
+  const headers = [
+    "الكود",
+    "الاسم",
+    "أول دخول",
+    "آخر خروج",
+    "إجمالي الساعات النشطة",
+    "التارجت",
+    "العمولة المؤكدة (ج.م)",
+  ];
+  const lines = [
+    headers.join(","),
+    ...rows.map((r) =>
+      [
+        r.code,
+        r.name,
+        r.firstLogin,
+        r.lastLogout,
+        r.activeHours,
+        r.targetStatus,
+        r.confirmedCommission,
+      ]
+        .map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`)
+        .join(",")
+    ),
+  ];
+  const bom = "\uFEFF";
+  const blob = new Blob([bom + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `hr-commissions-${monthKey || "report"}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function QuickTicketStatusBar({
+  currentStatus,
+  options,
+  onSelect,
+}: {
+  currentStatus: string;
+  options: string[];
+  onSelect: (nextStatus: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {options.map((st) => {
+        const active = currentStatus === st;
+        return (
+          <button
+            key={st}
+            type="button"
+            onClick={() => onSelect(st)}
+            className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
+              active
+                ? "bg-emerald-400 text-zinc-950"
+                : "border border-white/15 bg-white/[0.04] text-zinc-200 hover:bg-white/15"
+            }`}
+          >
+            {st}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function LiveDesignPreview({
+  siteName,
+  designExt,
+  cardRadiusPx,
+  productImageHeightPx,
+  sampleProducts,
+  sampleTicket,
+  onConfirmApply,
+  hasUnappliedChanges,
+}: {
+  siteName: string;
+  designExt: ExtendedDesignSettings;
+  cardRadiusPx: number;
+  productImageHeightPx: number;
+  sampleProducts: Product[];
+  sampleTicket: { id: string; device: string; status: string; note: string };
+  onConfirmApply: () => void;
+  hasUnappliedChanges: boolean;
+}) {
+  const [target, setTarget] = useState<"store" | "tracking">("store");
+  const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
+
+  const bgFilter = `contrast(${designExt.bgContrast}%) blur(${designExt.bgBlurPx}px)`;
+  const dimAlpha = Math.max(0.1, Math.min(0.95, designExt.bgDimness / 100));
+
+  return (
+    <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTarget("store")}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-bold ${
+              target === "store" ? "bg-white text-zinc-950" : "bg-white/10 text-zinc-200"
+            }`}
+          >
+            معاينة المتجر (وهمية)
+          </button>
+          <button
+            type="button"
+            onClick={() => setTarget("tracking")}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-bold ${
+              target === "tracking" ? "bg-white text-zinc-950" : "bg-white/10 text-zinc-200"
+            }`}
+          >
+            معاينة تتبع الصيانة (وهمية)
+          </button>
+        </div>
+
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            onClick={() => setDevice("desktop")}
+            className={`rounded-full px-3 py-1.5 text-xs font-bold ${
+              device === "desktop" ? "bg-emerald-400 text-zinc-950" : "bg-white/10 text-zinc-200"
+            }`}
+          >
+            كمبيوتر
+          </button>
+          <button
+            type="button"
+            onClick={() => setDevice("mobile")}
+            className={`rounded-full px-3 py-1.5 text-xs font-bold ${
+              device === "mobile" ? "bg-emerald-400 text-zinc-950" : "bg-white/10 text-zinc-200"
+            }`}
+          >
+            موبايل
+          </button>
+        </div>
+      </div>
+
+      <div
+        className={`relative mx-auto overflow-hidden rounded-2xl border border-white/15 bg-[#0b0c10] transition-all ${
+          device === "mobile" ? "max-w-[360px]" : "w-full"
+        }`}
+      >
+        <div
+          style={{ filter: bgFilter, opacity: dimAlpha }}
+          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/5 to-black/60"
+        />
+        <div className="relative z-10">
+          <div
+            style={{ backgroundColor: designExt.announcementStripColor }}
+            className="px-3 py-1.5 text-center text-[11px] font-bold text-white"
+          >
+            {designExt.announcementText}
+          </div>
+
+          <div
+            style={{ backgroundColor: designExt.headerStripColor }}
+            className="flex items-center justify-between border-b border-white/10 px-4 py-2.5"
+          >
+            {designExt.useLogoInsteadOfName && designExt.logoUrl ? (
+              <img src={designExt.logoUrl} alt={siteName} className="h-6 w-auto object-contain" />
+            ) : (
+              <span
+                style={{
+                  color: designExt.siteNameColor,
+                  fontFamily: designExt.siteNameFont,
+                }}
+                className="text-sm font-black"
+              >
+                {siteName}
+              </span>
+            )}
+            <span
+              style={{
+                backgroundColor: designExt.cartBgColor,
+                color: designExt.cartTextColor,
+                borderColor: designExt.iconAccentColor,
+              }}
+              className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
+            >
+              {target === "store" ? "السلة • المتجر" : "متابعة الصيانة"}
+            </span>
+          </div>
+
+          {target === "store" ? (
+            <div className="grid grid-cols-2 gap-2.5 p-3">
+              {sampleProducts.slice(0, 4).map((p) => (
+                <div
+                  key={p.id}
+                  style={{
+                    backgroundColor: designExt.themeSurfaceColor,
+                    borderRadius: `${cardRadiusPx}px`,
+                  }}
+                  className="border border-white/10 p-2.5"
+                >
+                  <img
+                    src={p.image || ""}
+                    alt={p.name}
+                    style={{ height: `${Math.min(productImageHeightPx, 120)}px` }}
+                    className="w-full rounded-lg bg-white/5 object-cover"
+                  />
+                  <p className="mt-1.5 truncate text-xs font-bold text-white">{p.name}</p>
+                  <p style={{ color: designExt.iconAccentColor }} className="text-[11px] font-black">
+                    {p.price} ج.م
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div
+              style={{ backgroundColor: designExt.trackingBgColor }}
+              className={`gap-3 p-4 ${
+                designExt.trackingLayout === "split" ? "grid grid-cols-2" : "space-y-3"
+              }`}
+            >
+              <div
+                style={{
+                  backgroundColor: designExt.themeSurfaceColor,
+                  borderColor: designExt.trackingAccentColor,
+                }}
+                className="rounded-xl border p-3 text-xs"
+              >
+                <p className="font-mono text-zinc-400">#{sampleTicket.id}</p>
+                <p className="mt-1 font-black text-white">{sampleTicket.device}</p>
+                <p style={{ color: designExt.trackingAccentColor }} className="mt-1 font-bold">
+                  {sampleTicket.status}
+                </p>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs text-zinc-300">
+                {sampleTicket.note}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 pt-1">
+        <span className="text-[11px] text-zinc-400">
+          {hasUnappliedChanges ? "توجد تغييرات غير مطبقة على الموقع بعد." : "المعاينة متطابقة مع المحفوظ."}
+        </span>
+        <button
+          type="button"
+          onClick={onConfirmApply}
+          className="rounded-full bg-emerald-400 px-4 py-1.5 text-xs font-black text-zinc-950 hover:bg-emerald-300"
+        >
+          تأكيد التطبيق
+        </button>
+      </div>
+    </div>
+  );
+}
 
 const FALLBACK_IMAGE =
   "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=900&q=80";
 
-const LEAVE_TYPES: LeaveType[] = ["عارضة", "اعتيادية", "مرضية", "طارئة"];
+const STATUS_OPTIONS = [
+  "قيد الفحص",
+  "قيد الإصلاح",
+  "بانتظار قطعة غيار",
+  "جاهز للاستلام",
+  "تم التسليم",
+];
 
-function formatDuration(minutes: number): string {
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return `${h}س ${m}د`;
+const ALL_EXTENDED_ROLES: ExtendedRoleKey[] = [
+  "general_manager",
+  "branch_manager",
+  "maintenance_supervisor",
+  "warehouse_keeper",
+  "sales",
+  "website_coordinator",
+];
+
+const PERMISSION_LABELS: { key: keyof AdminPermissions; label: string }[] = [
+  { key: "canManageSettings", label: "الهوية والإعدادات" },
+  { key: "canManageStore", label: "المنتجات والأقسام" },
+  { key: "canManageTickets", label: "تذاكر الصيانة" },
+  { key: "canManageUsers", label: "الموظفون والصلاحيات" },
+  { key: "canViewAuditLog", label: "سجل النشاط" },
+  { key: "canManageSales", label: "المبيعات والعمولات" },
+  { key: "canManageWarehouse", label: "المخازن والشيتات" },
+  { key: "canManageBranch", label: "إدارة الفروع" },
+];
+
+const PERMISSION_TO_SECTION: Record<keyof AdminPermissions, AdminSection> = {
+  canManageSettings: "settings",
+  canManageStore: "store",
+  canManageTickets: "tickets",
+  canManageUsers: "users",
+  canViewAuditLog: "audit",
+  canManageSales: "sales",
+  canManageWarehouse: "warehouse",
+  canManageBranch: "settings",
+};
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return name.slice(0, 2).toUpperCase() || "BM";
 }
 
-function classifyAction(action: string): "delete" | "edit" | "create" | "other" {
-  if (
-    action.includes("حذف") ||
-    action.includes("إلغاء") ||
-    action.includes("رفض") ||
-    action.includes("مسح")
-  ) {
-    return "delete";
+function getAllowedSections(perms: AdminPermissions): AdminSection[] {
+  const list: AdminSection[] = ["dashboard"];
+  for (const { key } of PERMISSION_LABELS) {
+    if (perms[key]) {
+      const sec = PERMISSION_TO_SECTION[key];
+      if (!list.includes(sec)) list.push(sec);
+    }
   }
-  if (
-    action.includes("تعديل") ||
-    action.includes("تحديث") ||
-    action.includes("تغيير") ||
-    action.includes("إعادة") ||
-    action.includes("إرجاع")
-  ) {
-    return "edit";
-  }
-  if (
-    action.includes("إضافة") ||
-    action.includes("تقديم") ||
-    action.includes("موافقة") ||
-    action.includes("قبول")
-  ) {
-    return "create";
-  }
-  return "other";
+  return list;
 }
 
-function getFirstAllowedSection(
-  roleKey: ExtendedRoleKey,
-  perms: AdminPermissions
-): AdminSection {
-  if (roleKey === "super_admin") return "overview";
-  if (roleKey === "sales") return "sales";
-  if (roleKey === "storekeeper") return "store";
-  if (perms.canManageStore || perms.canManageSettings) return "store";
-  if (perms.canManageTickets) return "tickets";
-  if (perms.canManageUsers) return "staff";
-  if (perms.canViewAuditLog) return "audit";
-  return "leaves";
-}
-
-function isSectionAllowed(
-  sec: AdminSection,
-  roleKey: ExtendedRoleKey,
-  perms: AdminPermissions,
-  isSuperAdmin: boolean
-): boolean {
-  switch (sec) {
-    case "overview":
-      return isSuperAdmin;
-    case "store":
-      return (
-        isSuperAdmin ||
-        roleKey === "storekeeper" ||
-        perms.canManageStore ||
-        perms.canManageSettings
-      );
-    case "sales":
-      return isSuperAdmin || roleKey === "sales";
-    case "tickets":
-      return perms.canManageTickets;
-    case "instructions":
-    case "resets":
-    case "changes":
-      return isSuperAdmin;
-    case "staff":
-      return perms.canManageUsers;
-    case "audit":
-      return perms.canViewAuditLog;
-    case "leaves":
-      return true;
-    default:
-      return false;
+function generateNextEmployeeCode(users: StaffUser[]): string {
+  let maxNum = 10;
+  for (const u of users) {
+    const match = /(\d+)$/.exec(u.employeeCode || "");
+    if (match) {
+      const n = Number(match[1]);
+      if (!Number.isNaN(n) && n >= maxNum) maxNum = n + 1;
+    }
   }
+  return `S${maxNum}`;
 }
 
 export default function AdminPage() {
   const [currentUser, setCurrentUser] = useState<StaffUser | null>(null);
-  const [online, setOnline] = useState(true);
-  const [queueCount, setQueueCount] = useState(0);
+  const [authChecked, setAuthChecked] = useState(false);
 
-  const [loginUser, setLoginUser] = useState("");
-  const [loginPass, setLoginPass] = useState("");
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
-  const [showForgotForm, setShowForgotForm] = useState(false);
-  const [forgotCode, setForgotCode] = useState("");
-  const [forgotUser, setForgotUser] = useState("");
-  const [forgotMsg, setForgotMsg] = useState("");
 
-  const [section, setSection] = useState<AdminSection>("store");
+  const [resetMode, setResetMode] = useState(false);
+  const [resetCode, setResetCode] = useState("");
+  const [resetUsername, setResetUsername] = useState("");
+  const [resetMsg, setResetMsg] = useState("");
 
-  const [siteName, setSiteName] = useState("BEBO MASR");
-  const [bgImage, setBgImage] = useState(DEFAULT_BG_IMAGE);
-  const [fontFamily, setFontFamily] = useState<FontFamilyKey>("cairo");
-  const [fontSize, setFontSize] = useState<FontSizeKey>("md");
+  const [activeSection, setActiveSection] = useState<AdminSection>("dashboard");
+  const [storeSubTab, setStoreSubTab] = useState<StoreSubTab>("products");
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>("design");
+  const [usersSubTab, setUsersSubTab] = useState<UsersSubTab>("employees");
+  const [auditSubTab, setAuditSubTab] = useState<AuditSubTab>("logs");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const [branding, setBranding] = useState<BrandingLayoutConfig>(
-    DEFAULT_BRANDING_LAYOUT
-  );
-  const [brandingMsg, setBrandingMsg] = useState("");
+  const toastTimerRef = useRef<number | null>(null);
+  const activeSecondsRef = useRef<number>(0);
 
-  const [sheetTarget, setSheetTarget] = useState<"spare_parts" | "accessories">(
-    "accessories"
-  );
-  const [sheetUrl, setSheetUrl] = useState("");
-  const [sheetMode, setSheetMode] = useState<"merge" | "replace">("merge");
-  const [previewSpare, setPreviewSpare] = useState<InventorySheetItem[]>([]);
-  const [previewAcc, setPreviewAcc] = useState<InventorySheetItem[]>([]);
-  const [sheetDiffs, setSheetDiffs] = useState<string[]>([]);
-  const [sheetMsg, setSheetMsg] = useState("");
+  const [isOnline, setIsOnline] = useState(true);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [activeBranchFilter, setActiveBranchFilter] = useState<string>("ALL");
 
-  const [pendingDrafts, setPendingDrafts] = useState<PendingSheetDraft[]>([]);
-  const [spareInventory, setSpareInventory] = useState<InventorySheetItem[]>([]);
-  const [accInventory, setAccInventory] = useState<InventorySheetItem[]>([]);
+  const [branches, setBranches] = useState<BranchInfo[]>([]);
+  const [newBranchName, setNewBranchName] = useState("");
+  const [newBranchLocation, setNewBranchLocation] = useState("");
 
-  const [salesLedger, setSalesLedger] = useState<SalesEntry[]>([]);
-  const [saleItemName, setSaleItemName] = useState("");
-  const [saleAmount, setSaleAmount] = useState("");
-  const [saleCustomerType, setSaleCustomerType] = useState<
-    "retail" | "wholesale"
-  >("retail");
-  const [saleStatus, setSaleStatus] = useState<"confirmed" | "pending">(
-    "confirmed"
-  );
-  const [salesSearch, setSalesSearch] = useState("");
-  const [saleMsg, setSaleMsg] = useState("");
+  const [settings, setSettings] = useState<SiteSettings>({
+    siteName: "BEBO MASR",
+    bgImage: DEFAULT_BG_IMAGE,
+    fontFamily: "cairo",
+    fontSize: "md",
+  });
+  const [branding, setBranding] = useState<BrandingLayoutConfig>(DEFAULT_BRANDING_LAYOUT);
+  const [designExt, setDesignExt] = useState<ExtendedDesignSettings>(DEFAULT_DESIGN_EXT);
+  const [draftDesignExt, setDraftDesignExt] = useState<ExtendedDesignSettings>(DEFAULT_DESIGN_EXT);
+  const [fontNameInput, setFontNameInput] = useState("");
+  const [fontUrlInput, setFontUrlInput] = useState("");
+  const [selectedStyleCategory, setSelectedStyleCategory] = useState<string>("");
 
-  const [ticketId, setTicketId] = useState("");
-  const [device, setDevice] = useState("");
-  const [status, setStatus] = useState("جاري الفحص");
-  const [note, setNote] = useState("");
-  const [ticketMsg, setTicketMsg] = useState("");
+  const [categories, setCategories] = useState<string[]>([]);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [editingCategoryOld, setEditingCategoryOld] = useState<string | null>(null);
+  const [editingCategoryNew, setEditingCategoryNew] = useState("");
+
+  const [products, setProducts] = useState<Product[]>([]);
+  const [editingProductId, setEditingProductId] = useState<number | null>(null);
+  const [prodName, setProdName] = useState("");
+  const [prodPrice, setProdPrice] = useState("");
+  const [prodWholesale, setProdWholesale] = useState("");
+  const [prodQty, setProdQty] = useState("10");
+  const [prodCategory, setProdCategory] = useState("");
+  const [prodImage, setProdImage] = useState("");
+  const [prodBranchId, setProdBranchId] = useState("ALL");
+
   const [tickets, setTickets] = useState<Record<string, Ticket>>({});
+  const [ticketSearch, setTicketSearch] = useState("");
+  const [ticketId, setTicketId] = useState("");
+  const [ticketDevice, setTicketDevice] = useState("");
+  const [ticketColor, setTicketColor] = useState("");
+  const [ticketUsedParts, setTicketUsedParts] = useState("");
+  const [ticketSerial, setTicketSerial] = useState("");
+  const [ticketWarranty, setTicketWarranty] = useState("30");
+  const [ticketCost, setTicketCost] = useState("0");
+  const [ticketStatus, setTicketStatus] = useState(STATUS_OPTIONS[0]);
+  const [ticketNote, setTicketNote] = useState("");
+  const [ticketBranchId, setTicketBranchId] = useState("BR-01");
 
   const [custodyList, setCustodyList] = useState<SparePartCustody[]>([]);
   const [custodyTicketId, setCustodyTicketId] = useState("");
   const [custodyPartName, setCustodyPartName] = useState("");
   const [custodyQty, setCustodyQty] = useState("1");
-  const [custodyTechLookup, setCustodyTechLookup] = useState("EMP-008");
-  const [custodyMsg, setCustodyMsg] = useState("");
+  const [custodyTechCode, setCustodyTechCode] = useState("S1");
+  const [returnReasonInput, setReturnReasonInput] = useState("");
 
-  const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<string[]>([]);
-  const [editingProductId, setEditingProductId] = useState<number | null>(null);
-  const [prodName, setProdName] = useState("");
-  const [prodPrice, setProdPrice] = useState("");
-  const [prodCategory, setProdCategory] = useState("إكسسوارات");
-  const [prodImage, setProdImage] = useState("");
-  const [storeMsg, setStoreMsg] = useState("");
-  const [newCategoryName, setNewCategoryName] = useState("");
-  const [editingCategoryOld, setEditingCategoryOld] = useState<string | null>(
-    null
+  const [salesReturns, setSalesReturns] = useState<SalesReturnAlert[]>([]);
+  const [retInvoiceInput, setRetInvoiceInput] = useState("");
+  const [retItemInput, setRetItemInput] = useState("");
+  const [retQtyInput, setRetQtyInput] = useState("1");
+  const [retReasonInput, setRetReasonInput] = useState("");
+
+  const [spareInventory, setSpareInventory] = useState<InventorySheetItem[]>([]);
+  const [accInventory, setAccInventory] = useState<InventorySheetItem[]>([]);
+  const [pendingDrafts, setPendingDrafts] = useState<PendingSheetDraft[]>([]);
+  const [sheetTarget, setSheetTarget] = useState<"spare_parts" | "accessories" | "tools">(
+    "accessories"
   );
-  const [editingCategoryValue, setEditingCategoryValue] = useState("");
+  const [sheetMode, setSheetMode] = useState<"merge" | "replace">("merge");
+  const [sheetCsvText, setSheetCsvText] = useState("");
+  const [sheetUrl, setSheetUrl] = useState("");
+  const [sheetLoading, setSheetLoading] = useState(false);
 
-  const [staffList, setStaffList] = useState<StaffUser[]>([]);
-  const [staffMetaMap, setStaffMetaMap] = useState<Record<string, StaffMeta>>(
-    {}
-  );
-  const [commissionDrafts, setCommissionDrafts] = useState<
-    Record<string, string>
-  >({});
+  const [transfers, setTransfers] = useState<StockTransferRequest[]>([]);
+  const [trFromBranch, setTrFromBranch] = useState("BR-01");
+  const [trToBranch, setTrToBranch] = useState("BR-01");
+  const [trItemName, setTrItemName] = useState("");
+  const [trQty, setTrQty] = useState("1");
 
-  const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
-  const [resetPasswords, setResetPasswords] = useState<Record<string, string>>(
-    {}
-  );
-  const [resetNotes, setResetNotes] = useState<Record<string, string>>({});
-  const [resetMsg, setResetMsg] = useState("");
+  const [salesLedger, setSalesLedger] = useState<SalesEntry[]>([]);
+  const [saleItemName, setSaleItemName] = useState("");
+  const [saleInvoiceNo, setSaleInvoiceNo] = useState("");
+  const [saleAmount, setSaleAmount] = useState("");
+  const [saleCustomerType, setSaleCustomerType] = useState<"retail" | "wholesale">("retail");
+  const [selectedMonthKey, setSelectedMonthKey] = useState("");
+  const [salesStockSearch, setSalesStockSearch] = useState("");
 
-  const [insStaffFilter, setInsStaffFilter] = useState("ALL");
-  const [insTypeFilter, setInsTypeFilter] = useState<
-    "all" | "delete" | "edit" | "create" | "other"
-  >("all");
-  const [insSearch, setInsSearch] = useState("");
+  const [targetRules, setTargetRules] = useState(DEFAULT_TARGET_RULES);
+  const [overrideUserCode, setOverrideUserCode] = useState("");
+  const [overrideRoleType, setOverrideRoleType] = useState<"sales" | "technicians">("sales");
+  const [overrideRate, setOverrideRate] = useState("7");
+  const [overrideTarget, setOverrideTarget] = useState("25");
+
+  const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
+  const [staffSearch, setStaffSearch] = useState("");
+  const [staffMetaMap, setStaffMetaMap] = useState<Record<string, StaffMeta>>({});
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [empCode, setEmpCode] = useState("");
+  const [empName, setEmpName] = useState("");
+  const [empJobTitle, setEmpJobTitle] = useState("");
+  const [empUsername, setEmpUsername] = useState("");
+  const [empPassword, setEmpPassword] = useState("123");
+  const [empRole, setEmpRole] = useState<ExtendedRoleKey>("sales");
+  const [empSecondaryRoles, setEmpSecondaryRoles] = useState<ExtendedRoleKey[]>([]);
+  const [empBranchId, setEmpBranchId] = useState("BR-01");
+  const [empCommissionRate, setEmpCommissionRate] = useState("5");
+  const [empActive, setEmpActive] = useState(true);
+  const [empPerms, setEmpPerms] = useState<AdminPermissions>(getPermissionsForRole("sales"));
+  const [purgeSessionsOnDelete, setPurgeSessionsOnDelete] = useState(false);
+  const [isDesignArchitect, setIsDesignArchitect] = useState(false);
+
+  const [oldPassInput, setOldPassInput] = useState("");
+  const [newPassInput, setNewPassInput] = useState("");
+  const [passMsg, setPassMsg] = useState("");
 
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
-  const [leaveType, setLeaveType] = useState<LeaveType>("اعتيادية");
+  const [leaveType, setLeaveType] = useState<LeaveType>("عارضة");
   const [leaveFrom, setLeaveFrom] = useState("");
   const [leaveTo, setLeaveTo] = useState("");
+  const [leaveTime, setLeaveTime] = useState("09:00");
   const [leaveReason, setLeaveReason] = useState("");
   const [leaveMsg, setLeaveMsg] = useState("");
   const [editingLeaveId, setEditingLeaveId] = useState<string | null>(null);
-  const [editLeaveType, setEditLeaveType] = useState<LeaveType>("اعتيادية");
-  const [editLeaveFrom, setEditLeaveFrom] = useState("");
-  const [editLeaveTo, setEditLeaveTo] = useState("");
-  const [editLeaveReason, setEditLeaveReason] = useState("");
-  const [leaveReviewNotes, setLeaveReviewNotes] = useState<
-    Record<string, string>
-  >({});
+  const [reviewNotesMap, setReviewNotesMap] = useState<Record<string, string>>({});
+
+  const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
+  const [resetPasswordsMap, setResetPasswordsMap] = useState<Record<string, string>>({});
 
   const [workSessions, setWorkSessions] = useState<WorkSession[]>([]);
+  const [sessionPurgeMonth, setSessionPurgeMonth] = useState("");
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [adminNotes, setAdminNotes] = useState<AdminChangeNote[]>([]);
-  const [newAdminNote, setNewAdminNote] = useState("");
+  const [manualNoteInput, setManualNoteInput] = useState("");
+  const [auditFilter, setAuditFilter] = useState("");
+  const [auditUserFilter, setAuditUserFilter] = useState("ALL");
   const [purgeRange, setPurgeRange] = useState<AuditPurgeRange>("day");
-  const [auditMsg, setAuditMsg] = useState("");
 
-  const [empCode, setEmpCode] = useState("");
-  const [empName, setEmpName] = useState("");
-  const [empTitle, setEmpTitle] = useState("");
-  const [empUsername, setEmpUsername] = useState("");
-  const [empPassword, setEmpPassword] = useState("");
-  const [empRoleKey, setEmpRoleKey] = useState<ExtendedRoleKey>("technician");
-  const [empCommission, setEmpCommission] = useState("0");
-  const [empPerms, setEmpPerms] = useState<AdminPermissions>(
-    buildPermissionsForExtendedRole(
-      "technician",
-      getPermissionsForRole("tickets_admin")
-    )
-  );
-  const [staffMsg, setStaffMsg] = useState("");
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+    }, 3200);
+  };
 
-  const reloadAll = () => {
-    const user = getCurrentStaff();
-    setCurrentUser(user);
-    setOnline(isOnlineNow());
-    setQueueCount(getSyncQueueCount());
+  const reloadAllData = () => {
+    try {
+      const loadedBranches = getBranches();
+      const loadedSettings = getSiteSettings();
+      const loadedBranding = getBrandingLayout();
+      const loadedDesign = loadDesignExt();
+      const loadedCats = getCategories();
+      const loadedProds = getProducts();
+      const loadedTickets = getAllTickets();
+      const loadedStaff = getStaffUsers();
+      const loadedMeta = getStaffMetaMap();
+      const loadedLeaves = getLeaveRequests();
+      const loadedResets = getResetRequests();
+      const loadedLogs = getAuditLogs();
+      const loadedNotes = getAdminChangeNotes();
+      const loadedSessions = getWorkSessions();
+      const loadedCustody = getSpareCustodyList();
+      const loadedSpareInv = getSparePartsInventory();
+      const loadedAccInv = getAccessoriesInventory();
+      const loadedDrafts = getPendingSheetDrafts();
+      const loadedTransfers = getStockTransfers();
+      const loadedSales = getSalesLedger();
+      const loadedReturns = safeReadArray<SalesReturnAlert>(SALES_RETURNS_KEY);
+      const loadedRules = safeReadJson(TARGET_RULES_KEY, DEFAULT_TARGET_RULES);
 
-    const settings = getSiteSettings();
-    setSiteName(settings.siteName);
-    setBgImage(settings.bgImage);
-    setFontFamily(settings.fontFamily);
-    setFontSize(settings.fontSize);
-
-    setBranding(getBrandingLayout());
-    setPendingDrafts(getPendingSheetDrafts());
-    setSpareInventory(getSparePartsInventory());
-    setAccInventory(getAccessoriesInventory());
-    setSalesLedger(getSalesLedger());
-
-    setTickets(getAllTickets());
-    setCustodyList(getSpareCustodyList());
-
-    const cats = getCategories();
-    setCategories(cats);
-    setProducts(getProducts());
-    setProdCategory((prev) =>
-      cats.includes(prev) ? prev : cats[0] || "إكسسوارات"
-    );
-
-    const users = getStaffUsers();
-    setStaffList(users);
-    const metaMap = getStaffMetaMap();
-    setStaffMetaMap(metaMap);
-
-    const drafts: Record<string, string> = {};
-    for (const u of users) {
-      drafts[u.employeeCode] = String(
-        metaMap[u.employeeCode.toUpperCase()]?.commissionRate ?? 0
-      );
+      setBranches(loadedBranches);
+      setSettings(loadedSettings);
+      setBranding(loadedBranding);
+      setDesignExt(loadedDesign);
+      setDraftDesignExt(loadedDesign);
+      setCategories(loadedCats);
+      setSelectedStyleCategory((prev) => (loadedCats.includes(prev) ? prev : loadedCats[0] || ""));
+      setProdCategory((prev) => (loadedCats.includes(prev) ? prev : loadedCats[0] || ""));
+      setProducts(loadedProds);
+      setTickets(loadedTickets);
+      setStaffUsers(loadedStaff);
+      setStaffMetaMap(loadedMeta);
+      setLeaves(loadedLeaves);
+      setResetRequests(loadedResets);
+      setAuditLogs(loadedLogs);
+      setAdminNotes(loadedNotes);
+      setWorkSessions(loadedSessions);
+      setCustodyList(loadedCustody);
+      setSpareInventory(loadedSpareInv);
+      setAccInventory(loadedAccInv);
+      setPendingDrafts(loadedDrafts);
+      setTransfers(loadedTransfers);
+      setSalesLedger(loadedSales);
+      setSalesReturns(loadedReturns);
+      setTargetRules(loadedRules);
+      setIsOnline(isOnlineNow());
+      setQueuedCount(getSyncQueueCount());
+      const currentMonth = getCurrentMonthKey(new Date());
+      setSelectedMonthKey((prev) => prev || currentMonth);
+      setSessionPurgeMonth((prev) => prev || currentMonth);
+      const user = getCurrentStaff();
+      setCurrentUser(user);
+      if (user && typeof window !== "undefined") {
+        setIsDesignArchitect(
+          window.localStorage.getItem(`bebo_masr_architect_${user.employeeCode}`) === "1"
+        );
+      }
+    } catch {
+      // resilient under restricted storage
     }
-    setCommissionDrafts(drafts);
-
-    setResetRequests(getResetRequests());
-    setLeaves(getLeaveRequests());
-    setWorkSessions(getWorkSessions());
-    setAuditLogs(getAuditLogs());
-    setAdminNotes(getAdminChangeNotes());
   };
 
   useEffect(() => {
-    reloadAll();
-    const onOnline = async () => {
-      await flushSyncQueue();
-      reloadAll();
+    reloadAllData();
+    setAuthChecked(true);
+
+    const onSync = () => reloadAllData();
+    const onOnline = () => {
+      setIsOnline(true);
+      void flushSyncQueue().then((flushed) => {
+        if (flushed > 0) showToast(`تمت مزامنة ${flushed} عملية كانت محفوظة أوفلاين.`);
+        reloadAllData();
+      });
     };
-    const sync = () => reloadAll();
+    const onOffline = () => setIsOnline(false);
 
     const events = [
-      "online",
-      "offline",
       "storage",
       "staff-updated",
-      "reset-updated",
       "leaves-updated",
-      "sessions-updated",
+      "reset-updated",
       "audit-updated",
       "admin-notes-updated",
-      "sync-updated",
-      "store-updated",
-      "tickets-updated",
-      "sales-updated",
+      "sessions-updated",
       "inventory-updated",
+      "sales-updated",
+      "branches-updated",
+      "sync-updated",
+      "design-ext-updated",
     ];
-    for (const ev of events) window.addEventListener(ev, sync);
+    for (const ev of events) window.addEventListener(ev, onSync);
     window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
 
     return () => {
-      for (const ev of events) window.removeEventListener(ev, sync);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      for (const ev of events) window.removeEventListener(ev, onSync);
       window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
     };
   }, []);
 
+  // Heartbeat + 10-minute grace period session tracker
   useEffect(() => {
-    if (!currentUser) return;
-    const roleKey = resolveRoleKeyForUser(currentUser, staffMetaMap);
-    const effectivePerms = getEffectivePermissions(currentUser, staffMetaMap);
-    const superAdmin =
-      currentUser.role === "super_admin" || roleKey === "super_admin";
+    if (!currentUser || typeof window === "undefined") return;
+    const code = currentUser.employeeCode.toUpperCase();
 
-    if (!isSectionAllowed(section, roleKey, effectivePerms, superAdmin)) {
-      setSection(getFirstAllowedSection(roleKey, effectivePerms));
-    }
+    const recordHeartbeat = (reason: "heartbeat" | "visibility" | "pagehide") => {
+      const now = Date.now();
+      const prev = safeReadJson<{ code: string; lastHeartbeatAt: number }>(SESSION_HEARTBEAT_KEY, {
+        code: "",
+        lastHeartbeatAt: 0,
+      });
 
-    const interval = window.setInterval(() => {
-      heartbeatWorkSession(currentUser.employeeCode);
-      if (isOnlineNow()) void flushSyncQueue();
-    }, 60000);
-
-    return () => window.clearInterval(interval);
-  }, [currentUser, staffMetaMap, section]);
-
-  const statsByStaff = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const log of auditLogs) {
-      if (log.action === "تسجيل دخول" || log.action === "تسجيل خروج") continue;
-      map[log.employeeCode] = (map[log.employeeCode] || 0) + 1;
-    }
-    return map;
-  }, [auditLogs]);
-
-  const hoursByStaff = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const s of workSessions) {
-      map[s.employeeCode] =
-        (map[s.employeeCode] || 0) + (s.durationMinutes || 0);
-    }
-    return map;
-  }, [workSessions]);
-
-  const filteredInstructions = useMemo(() => {
-    const q = insSearch.trim().toLowerCase();
-    return auditLogs.filter((log) => {
-      if (insStaffFilter !== "ALL" && log.employeeCode !== insStaffFilter) {
-        return false;
+      if (prev.code === code && prev.lastHeartbeatAt > 0) {
+        const gap = now - prev.lastHeartbeatAt;
+        if (gap > GRACE_PERIOD_MS) {
+          recordAudit(
+            currentUser,
+            "إغلاق جلسة تلقائي (تجاوز فترة السماح 10 دقايق)",
+            `${code} • انقطاع ${Math.round(gap / 60000)} دقيقة`
+          );
+          activeSecondsRef.current = 0;
+        } else if (reason === "heartbeat") {
+          activeSecondsRef.current += Math.round(gap / 1000);
+        }
       }
-      const kind = classifyAction(log.action);
-      if (insTypeFilter !== "all" && kind !== insTypeFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        log.employeeCode.toLowerCase().includes(q) ||
-        log.staffName.toLowerCase().includes(q) ||
-        log.action.toLowerCase().includes(q) ||
-        log.target.toLowerCase().includes(q)
+
+      window.localStorage.setItem(
+        SESSION_HEARTBEAT_KEY,
+        JSON.stringify({ code, lastHeartbeatAt: now, reason })
       );
-    });
-  }, [auditLogs, insStaffFilter, insTypeFilter, insSearch]);
+    };
 
-  const handleLogin = (e: React.FormEvent) => {
+    recordHeartbeat("heartbeat");
+    const interval = window.setInterval(() => recordHeartbeat("heartbeat"), 30_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") recordHeartbeat("visibility");
+      else recordHeartbeat("heartbeat");
+    };
+    const onPageHide = () => recordHeartbeat("pagehide");
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [currentUser]);
+
+  const effectiveRoleKey: ExtendedRoleKey = useMemo(() => {
+    if (!currentUser) return "sales";
+    return resolveRoleKeyForUser(currentUser, staffMetaMap);
+  }, [currentUser, staffMetaMap]);
+
+  const effectivePermissions: AdminPermissions = useMemo(() => {
+    if (!currentUser) return getPermissionsForRole("sales");
+    return getEffectivePermissions(currentUser, staffMetaMap);
+  }, [currentUser, staffMetaMap]);
+
+  const isGM = useMemo(() => {
+    if (!currentUser) return false;
+    return isGeneralManagerUser(currentUser) || effectiveRoleKey === "general_manager";
+  }, [currentUser, effectiveRoleKey]);
+
+  const isBranchMgr = effectiveRoleKey === "branch_manager";
+  const canApproveLeaves = isGM || isBranchMgr;
+  const allowedSections = useMemo(
+    () => getAllowedSections(effectivePermissions),
+    [effectivePermissions]
+  );
+
+  useEffect(() => {
+    if (!allowedSections.includes(activeSection)) {
+      setActiveSection("dashboard");
+    }
+  }, [allowedSections, activeSection]);
+
+  const branchNameMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const b of branches) map[b.id] = b.name;
+    return map;
+  }, [branches]);
+
+  const matchesBranch = (itemBranchId?: string) => {
+    if (activeBranchFilter === "ALL") return true;
+    if (!itemBranchId || itemBranchId === "ALL") return true;
+    return itemBranchId === activeBranchFilter;
+  };
+
+  const pendingCustodyReturns = useMemo(
+    () =>
+      custodyList.filter(
+        (c) =>
+          matchesBranch(c.branchId) &&
+          !c.returnConfirmed &&
+          (c.status === "returned_ok" ||
+            c.status === "defective" ||
+            c.status === "bad_install")
+      ),
+    [custodyList, activeBranchFilter]
+  );
+
+  const pendingSalesReturns = useMemo(
+    () => salesReturns.filter((r) => matchesBranch(r.branchId) && !r.received),
+    [salesReturns, activeBranchFilter]
+  );
+
+  const pendingReturnsCount = pendingCustodyReturns.length + pendingSalesReturns.length;
+
+  const activeStaffCodes = useMemo(
+    () => new Set(staffUsers.map((u) => u.employeeCode.toUpperCase())),
+    [staffUsers]
+  );
+
+  const handleLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const user = loginStaff(loginUser, loginPass);
+    const user = loginStaff(loginUsername, loginPassword);
     if (!user) {
-      setLoginError("بيانات الدخول غير صحيحة أو الحساب موقوف.");
+      setLoginError("اسم المستخدم أو الرقم السري غير صحيح، أو الحساب غير نشط.");
       return;
     }
-    const metaMap = getStaffMetaMap();
-    const code = user.employeeCode.toUpperCase();
-    const roleKey = resolveRoleKeyForUser(user, metaMap);
+    setLoginError("");
+    setLoginPassword("");
+    setCurrentUser(user);
+    setActiveSection("dashboard");
+    reloadAllData();
+    showToast(`مرحباً ${user.name}`);
+  };
 
-    if (!metaMap[code]?.roleKey) {
-      saveStaffMeta(code, {
-        roleKey,
-        commissionRate: Number(metaMap[code]?.commissionRate || 0),
-      });
+  const handleRequestResetSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = requestPasswordReset(resetCode, resetUsername);
+    setResetMsg(res.message);
+    if (res.ok) {
+      setResetCode("");
+      setResetUsername("");
+      reloadAllData();
+    }
+  };
+
+  const handleLogout = () => {
+    if (currentUser && typeof window !== "undefined") {
+      window.localStorage.removeItem(SESSION_HEARTBEAT_KEY);
+    }
+    logoutStaff();
+    setCurrentUser(null);
+    setMobileMenuOpen(false);
+  };
+
+  const applyDesignDraft = () => {
+    if (!currentUser || !effectivePermissions.canManageSettings) return;
+    saveSiteSettings(settings);
+    saveBrandingLayout(branding);
+    saveDesignExt(draftDesignExt);
+    setDesignExt(draftDesignExt);
+    recordAudit(currentUser, "تأكيد وتطبيق تصميم المتجر/الصيانة", settings.siteName);
+    addAdminChangeNote(currentUser, `تطبيق إعدادات التصميم (${settings.siteName})`, "auto");
+    reloadAllData();
+    showToast("تم تأكيد وتطبيق التعديلات على المتجر وصفحة الصيانة (بدون التأثير على الأدمن).");
+  };
+
+  const handleSaveSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    applyDesignDraft();
+  };
+
+  const handleAddOnlineFont = () => {
+    if (!fontNameInput.trim() || !fontUrlInput.trim()) return;
+    const nextFont: CustomFontAsset = {
+      id: `font-${Date.now()}`,
+      name: fontNameInput.trim(),
+      source: "online",
+      urlOrData: fontUrlInput.trim(),
+    };
+    const updated: ExtendedDesignSettings = {
+      ...draftDesignExt,
+      siteNameFont: nextFont.name,
+      customFonts: [nextFont, ...draftDesignExt.customFonts],
+    };
+    setDraftDesignExt(updated);
+    setFontNameInput("");
+    setFontUrlInput("");
+    showToast(`تمت إضافة الخط للمعاينة: ${nextFont.name}`);
+  };
+
+  const handleUploadLocalFont = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl) return;
+      const cleanName = file.name.replace(/\.(ttf|otf|woff2?|eot)$/i, "").trim() || "LocalFont";
+      const nextFont: CustomFontAsset = {
+        id: `font-${Date.now()}`,
+        name: cleanName,
+        source: "local",
+        urlOrData: dataUrl,
+      };
+      setDraftDesignExt((prev) => ({
+        ...prev,
+        siteNameFont: nextFont.name,
+        customFonts: [nextFont, ...prev.customFonts],
+      }));
+      showToast(`تم تحميل الخط المحلي للمعاينة: ${nextFont.name}`);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleUploadLogoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl) return;
+      setDraftDesignExt((prev) => ({
+        ...prev,
+        logoUrl: dataUrl,
+        useLogoInsteadOfName: true,
+      }));
+      showToast("تم رفع اللوجو للمعاينة. اضغط تأكيد التطبيق لنشره.");
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAddBranch = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !isGM || !newBranchName.trim()) return;
+    const created = addBranch(newBranchName, newBranchLocation);
+    setNewBranchName("");
+    setNewBranchLocation("");
+    recordAudit(currentUser, "إضافة فرع جديد", `${created.id} - ${created.name}`);
+    reloadAllData();
+    showToast(`تم إضافة الفرع ${created.name}`);
+  };
+
+  const handleDeleteBranch = (branchId: string) => {
+    if (!currentUser || !isGM || branchId === "ALL" || branchId === "BR-01") return;
+    saveBranches(branches.filter((b) => b.id !== branchId));
+    recordAudit(currentUser, "حذف فرع", branchId);
+    reloadAllData();
+    showToast("تم حذف الفرع.");
+  };
+
+  const handleAddCategory = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !effectivePermissions.canManageStore) return;
+    const clean = newCategoryName.trim();
+    if (!clean || categories.includes(clean)) return;
+    saveCategories([...categories, clean]);
+    setNewCategoryName("");
+    setProdCategory(clean);
+    recordAudit(currentUser, "إضافة قسم", clean);
+    reloadAllData();
+  };
+
+  const handleRenameCategory = (oldName: string) => {
+    if (!currentUser || !effectivePermissions.canManageStore) return;
+    const clean = editingCategoryNew.trim();
+    if (!clean || clean === oldName) {
+      setEditingCategoryOld(null);
+      return;
+    }
+    renameCategory(oldName, clean);
+    setEditingCategoryOld(null);
+    recordAudit(currentUser, "تعديل اسم قسم", `${oldName} -> ${clean}`);
+    reloadAllData();
+  };
+
+  const handleDeleteCategory = (catName: string) => {
+    if (!currentUser || !effectivePermissions.canManageStore) return;
+    deleteCategory(catName);
+    recordAudit(currentUser, "حذف قسم", catName);
+    reloadAllData();
+  };
+
+  const resetProductForm = () => {
+    setEditingProductId(null);
+    setProdName("");
+    setProdPrice("");
+    setProdWholesale("");
+    setProdQty("10");
+    setProdCategory(categories[0] || "إكسسوارات");
+    setProdImage("");
+    setProdBranchId("ALL");
+  };
+
+  const handleProductSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !effectivePermissions.canManageStore) return;
+    const priceNum = Number(prodPrice);
+    if (!prodName.trim() || Number.isNaN(priceNum) || priceNum < 0) return;
+
+    const saved = upsertProduct({
+      id: editingProductId ?? undefined,
+      name: prodName.trim(),
+      price: priceNum,
+      wholesalePrice: Number(prodWholesale) || Math.round(priceNum * 0.8),
+      quantity: Math.max(0, Number(prodQty) || 0),
+      category: prodCategory || categories[0] || "إكسسوارات",
+      image: prodImage.trim() || FALLBACK_IMAGE,
+      branchId: prodBranchId || "ALL",
+    });
+
+    recordAudit(
+      currentUser,
+      editingProductId !== null ? "تعديل منتج" : "إضافة منتج",
+      `${saved.name} (${saved.price} ج.م)`
+    );
+    resetProductForm();
+    reloadAllData();
+    showToast("تم حفظ المنتج.");
+  };
+
+  const handleStartEditProduct = (p: Product) => {
+    setEditingProductId(p.id);
+    setProdName(p.name);
+    setProdPrice(String(p.price));
+    setProdWholesale(String(p.wholesalePrice ?? Math.round(p.price * 0.8)));
+    setProdQty(String(p.quantity ?? 10));
+    setProdCategory(p.category);
+    setProdImage(p.image);
+    setProdBranchId(p.branchId || "ALL");
+    setStoreSubTab("products");
+  };
+
+  const handleDeleteProduct = (p: Product) => {
+    if (!currentUser || !effectivePermissions.canManageStore) return;
+    deleteProduct(p.id);
+    recordAudit(currentUser, "حذف منتج", p.name);
+    reloadAllData();
+  };
+
+  const handleTicketSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !effectivePermissions.canManageTickets) return;
+    const cleanId = normalizeTicketId(ticketId);
+    if (!cleanId || !ticketDevice.trim()) return;
+
+    const composedNote = [
+      ticketColor.trim() ? `اللون: ${ticketColor.trim()}` : "",
+      ticketUsedParts.trim() ? `القطع المستخدمة: ${ticketUsedParts.trim()}` : "",
+      ticketNote.trim(),
+    ]
+      .filter(Boolean)
+      .join(" | ");
+
+    const saved = saveTicketToStorage({
+      id: cleanId,
+      branchId: ticketBranchId || "BR-01",
+      device: ticketDevice.trim(),
+      serialOrImei: ticketSerial.trim() || undefined,
+      warrantyDays: Math.max(0, Number(ticketWarranty) || 0),
+      repairCost: Math.max(0, Number(ticketCost) || 0),
+      status: ticketStatus,
+      note: composedNote || "تم تسجيل التذكرة.",
+    });
+
+    recordAudit(currentUser, "حفظ تذكرة صيانة", `#${saved.id} - ${saved.device}`);
+    reloadAllData();
+    showToast(`تم حفظ التذكرة #${saved.id}`);
+  };
+
+  const handleQuickTicketStatus = (t: Ticket, nextStatus: string) => {
+    if (!currentUser || !effectivePermissions.canManageTickets) return;
+    saveTicketToStorage({ ...t, status: nextStatus });
+    recordAudit(currentUser, "تغيير حالة تذكرة سريع", `#${t.id} -> ${nextStatus}`);
+    reloadAllData();
+  };
+
+  const handleEditTicket = (t: Ticket) => {
+    setTicketId(t.id);
+    setTicketBranchId(t.branchId || "BR-01");
+    setTicketDevice(t.device);
+    setTicketSerial(t.serialOrImei || "");
+    setTicketWarranty(String(t.warrantyDays ?? 30));
+    setTicketCost(String(t.repairCost ?? 0));
+    setTicketStatus(t.status);
+    setTicketNote(t.note);
+  };
+
+  const handleDeleteTicket = (id: string) => {
+    if (!currentUser || !effectivePermissions.canManageTickets) return;
+    deleteStoredTicket(id);
+    recordAudit(currentUser, "حذف تذكرة صيانة", `#${id}`);
+    reloadAllData();
+  };
+
+  const handleAddCustody = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !effectivePermissions.canManageTickets) return;
+    if (!custodyTicketId.trim() || !custodyPartName.trim()) {
+      showToast("أدخل رقم التذكرة واسم القطعة.");
+      return;
+    }
+    const techUser =
+      staffUsers.find((u) => u.employeeCode.toUpperCase() === custodyTechCode.trim().toUpperCase()) ||
+      currentUser;
+
+    const entry: SparePartCustody = {
+      id: `cst-${Date.now()}`,
+      ticketId: normalizeTicketId(custodyTicketId),
+      branchId: activeBranchFilter === "ALL" ? "BR-01" : activeBranchFilter,
+      partName: custodyPartName.trim(),
+      quantity: Math.max(1, Number(custodyQty) || 1),
+      technicianCode: techUser.employeeCode,
+      technicianUsername: techUser.username,
+      technicianName: techUser.name,
+      status: "in_use",
+      returnConfirmed: false,
+      createdAt: new Date().toLocaleString("ar-EG"),
+    };
+    saveSpareCustodyList([entry, ...custodyList]);
+    setCustodyTicketId("");
+    setCustodyPartName("");
+    setCustodyQty("1");
+    recordAudit(currentUser, "إذن صرف عهدة فني", `${entry.ticketId} - ${entry.partName} -> ${techUser.employeeCode}`);
+    reloadAllData();
+    showToast("تم تسجيل إذن الصرف في عهدة الفني.");
+  };
+
+  const handleUpdateCustodyStatus = (custodyId: string, status: CustodyStatus) => {
+    if (!currentUser || !effectivePermissions.canManageTickets) return;
+    const next = custodyList.map((c) =>
+      c.id === custodyId
+        ? {
+            ...c,
+            status,
+            note: returnReasonInput.trim() || c.note,
+            updatedAt: new Date().toLocaleString("ar-EG"),
+          }
+        : c
+    );
+    saveSpareCustodyList(next);
+    setReturnReasonInput("");
+    recordAudit(currentUser, "تحديث حالة قطعة غيار", `${custodyId} -> ${CUSTODY_STATUS_LABELS[status]}`);
+    reloadAllData();
+  };
+
+  const handleConfirmCustodyReturn = (custodyId: string) => {
+    if (!currentUser || (!isGM && !effectivePermissions.canManageWarehouse)) return;
+    const next = custodyList.map((c) =>
+      c.id === custodyId ? { ...c, returnConfirmed: true, updatedAt: new Date().toLocaleString("ar-EG") } : c
+    );
+    saveSpareCustodyList(next);
+    recordAudit(currentUser, "تأكيد استلام مرتجع صيانة بالمخزن", custodyId);
+    reloadAllData();
+    showToast("تم تأكيد استلام مرتجع الصيانة.");
+  };
+
+  const handleAddSalesReturn = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !retItemInput.trim()) return;
+    const next: SalesReturnAlert[] = [
+      {
+        id: `ret-${Date.now()}`,
+        invoiceNo: retInvoiceInput.trim() || "بدون فاتورة",
+        itemName: retItemInput.trim(),
+        quantity: Math.max(1, Number(retQtyInput) || 1),
+        reason: retReasonInput.trim() || "مرتجع مبيعات",
+        sellerCode: currentUser.employeeCode,
+        sellerName: currentUser.name,
+        branchId: activeBranchFilter === "ALL" ? "BR-01" : activeBranchFilter,
+        received: false,
+        createdAt: new Date().toLocaleString("ar-EG"),
+      },
+      ...salesReturns,
+    ];
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(SALES_RETURNS_KEY, JSON.stringify(next));
+    }
+    setRetInvoiceInput("");
+    setRetItemInput("");
+    setRetQtyInput("1");
+    setRetReasonInput("");
+    recordAudit(currentUser, "تسجيل مرتجع مبيعات", `${next[0].itemName} (${next[0].invoiceNo})`);
+    reloadAllData();
+    showToast("تم إرسال إشعار المرتجع لأمين المخزن.");
+  };
+
+  const handleConfirmSalesReturn = (id: string) => {
+    if (!currentUser || (!isGM && !effectivePermissions.canManageWarehouse)) return;
+    const next = salesReturns.map((r) => (r.id === id ? { ...r, received: true } : r));
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(SALES_RETURNS_KEY, JSON.stringify(next));
+    }
+    recordAudit(currentUser, "تأكيد استلام مرتجع مبيعات بالمخزن", id);
+    reloadAllData();
+    showToast("تم تأكيد استلام مرتجع المبيعات.");
+  };
+
+  const submitSheetToApproval = (rawText: string) => {
+    if (!currentUser || (!isGM && !effectivePermissions.canManageWarehouse)) return;
+    const defaultCat =
+      sheetTarget === "spare_parts"
+        ? "قطع غيار"
+        : sheetTarget === "tools"
+          ? "أدوات وعدد"
+          : categories[0] || "إكسسوارات";
+    const parsed = parseSheetToInventory(
+      rawText,
+      defaultCat,
+      FALLBACK_IMAGE,
+      activeBranchFilter === "ALL" ? "BR-01" : activeBranchFilter
+    );
+    if (parsed.length === 0) {
+      showToast("لم يتم العثور على بيانات صالحة في الشيت.");
+      return;
+    }
+    const existing = sheetTarget === "spare_parts" ? spareInventory : accInventory;
+    const diffs = computePriceDiffs(existing, parsed);
+    const draft: PendingSheetDraft = {
+      id: `drf-${Date.now()}`,
+      branchId: activeBranchFilter === "ALL" ? "BR-01" : activeBranchFilter,
+      target: sheetTarget === "tools" ? "spare_parts" : sheetTarget,
+      mode: sheetMode,
+      uploadedByCode: currentUser.employeeCode,
+      uploadedByName: currentUser.name,
+      createdAt: new Date().toLocaleString("ar-EG"),
+      diffs,
+      items: parsed.map((it) => ({ ...it, category: defaultCat })),
+    };
+    savePendingSheetDrafts([draft, ...pendingDrafts]);
+    setSheetCsvText("");
+    recordAudit(
+      currentUser,
+      "رفع شيت جرد كمسودة",
+      `${parsed.length} صنف (${sheetTarget})`
+    );
+    reloadAllData();
+    showToast("تم حفظ الشيت كمسودة وإرساله للاعتماد.");
+  };
+
+  const handleFetchGoogleSheetCsv = async () => {
+    const csvUrl = toGoogleSheetsCsvUrl(sheetUrl);
+    if (!csvUrl) return;
+    setSheetLoading(true);
+    try {
+      const res = await fetch(csvUrl);
+      if (!res.ok) throw new Error("fetch failed");
+      const text = await res.text();
+      submitSheetToApproval(text);
+    } catch {
+      showToast("تعذر جلب الشيت تلقائياً. الصق CSV يدوياً.");
+    } finally {
+      setSheetLoading(false);
+    }
+  };
+
+  const handleApproveDraft = (draft: PendingSheetDraft) => {
+    if (!currentUser || !isGM) return;
+    if (draft.target === "spare_parts") {
+      const nextSpare = draft.mode === "replace" ? draft.items : [...draft.items, ...spareInventory];
+      saveSparePartsInventory(nextSpare);
+    } else {
+      const nextAcc = draft.mode === "replace" ? draft.items : [...draft.items, ...accInventory];
+      saveAccessoriesInventory(nextAcc);
+      const newStoreProds = inventoryToStoreProducts(draft.items);
+      const mergedProds = draft.mode === "replace" ? newStoreProds : [...newStoreProds, ...getProducts()];
+      saveProducts(mergedProds);
+      const newCats = Array.from(new Set([...categories, ...draft.items.map((i) => i.category).filter(Boolean)]));
+      saveCategories(newCats);
+    }
+    savePendingSheetDrafts(pendingDrafts.filter((d) => d.id !== draft.id));
+    recordAudit(currentUser, "اعتماد شيت جرد", `${draft.items.length} صنف`);
+    reloadAllData();
+    showToast("تم اعتماد الشيت وتحديث المخزون.");
+  };
+
+  const handleRejectDraft = (draftId: string) => {
+    if (!currentUser || !isGM) return;
+    savePendingSheetDrafts(pendingDrafts.filter((d) => d.id !== draftId));
+    recordAudit(currentUser, "رفض شيت جرد", draftId);
+    reloadAllData();
+  };
+
+  const handleAddTransfer = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || (!isGM && !effectivePermissions.canManageWarehouse) || !trItemName.trim()) return;
+    const req: StockTransferRequest = {
+      id: `tr-${Date.now()}`,
+      fromBranchId: trFromBranch,
+      toBranchId: trToBranch,
+      itemName: trItemName.trim(),
+      quantity: Math.max(1, Number(trQty) || 1),
+      requestedByCode: currentUser.employeeCode,
+      requestedByName: currentUser.name,
+      status: "requested",
+      createdAt: new Date().toLocaleString("ar-EG"),
+    };
+    saveStockTransfers([req, ...transfers]);
+    setTrItemName("");
+    recordAudit(currentUser, "طلب تحويل مخزني", `${req.itemName} (${req.quantity})`);
+    reloadAllData();
+  };
+
+  const handleTransferStatus = (id: string, status: StockTransferRequest["status"]) => {
+    if (!currentUser || (!isGM && !effectivePermissions.canManageWarehouse)) return;
+    saveStockTransfers(
+      transfers.map((t) => (t.id === id ? { ...t, status, updatedAt: new Date().toLocaleString("ar-EG") } : t))
+    );
+    recordAudit(currentUser, "تحديث تحويل مخزني", `${id} -> ${status}`);
+    reloadAllData();
+  };
+
+  const handleAddSale = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !effectivePermissions.canManageSales) return;
+    const amountNum = Number(saleAmount);
+    if (!saleItemName.trim() || !saleInvoiceNo.trim() || Number.isNaN(amountNum) || amountNum <= 0) {
+      showToast("يرجى إدخال اسم الصنف ورقم الفاتورة وقيمة البيع.");
+      return;
+    }
+    const code = currentUser.employeeCode.toUpperCase();
+    const rate =
+      targetRules.sales.overrides[code]?.rate ??
+      staffMetaMap[code]?.commissionRate ??
+      targetRules.sales.defaultRate;
+
+    recordSaleEntry(
+      currentUser,
+      `${saleItemName.trim()} [فاتورة #${saleInvoiceNo.trim()}]`,
+      amountNum,
+      rate,
+      saleCustomerType,
+      "confirmed"
+    );
+    recordAudit(currentUser, "تأكيد بيع بفاتورة", `#${saleInvoiceNo.trim()} - ${saleItemName.trim()}`);
+    setSaleItemName("");
+    setSaleInvoiceNo("");
+    setSaleAmount("");
+    reloadAllData();
+    showToast("تم تأكيد البيع برقم الفاتورة.");
+  };
+
+  const handleSaveTargetRules = () => {
+    if (!currentUser || !isGM) return;
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(TARGET_RULES_KEY, JSON.stringify(targetRules));
+    }
+    recordAudit(currentUser, "تحديث إعدادات التارجت والعمولات", "سيلز + صيانة");
+    showToast("تم حفظ إعدادات التارجت والعمولات.");
+  };
+
+  const handleApplyUserOverride = () => {
+    if (!currentUser || !isGM || !overrideUserCode.trim()) return;
+    const code = overrideUserCode.trim().toUpperCase();
+    const next = {
+      ...targetRules,
+      [overrideRoleType]: {
+        ...targetRules[overrideRoleType],
+        overrides: {
+          ...targetRules[overrideRoleType].overrides,
+          [code]: {
+            rate: Math.max(0, Math.min(100, Number(overrideRate) || 0)),
+            minTarget: Math.max(0, Number(overrideTarget) || 0),
+          },
+        },
+      },
+    };
+    setTargetRules(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(TARGET_RULES_KEY, JSON.stringify(next));
+    }
+    recordAudit(currentUser, "تخصيص تارجت وعمولة لموظف", `${code} (${overrideRoleType})`);
+    showToast(`تم تخصيص التارجت والعمولة للكود ${code}.`);
+  };
+
+  const resetStaffForm = () => {
+    setEditingStaffId(null);
+    setEmpCode("");
+    setEmpName("");
+    setEmpJobTitle("");
+    setEmpUsername("");
+    setEmpPassword("123");
+    setEmpRole("sales");
+    setEmpSecondaryRoles([]);
+    setEmpBranchId("BR-01");
+    setEmpCommissionRate("5");
+    setEmpActive(true);
+    setEmpPerms(getPermissionsForRole("sales"));
+  };
+
+  const handleStartEditStaff = (u: StaffUser) => {
+    const code = u.employeeCode.toUpperCase();
+    const meta = staffMetaMap[code];
+    const roleKey = resolveRoleKeyForUser(u, staffMetaMap);
+    const secondary = meta?.secondaryRoles || u.secondaryRoles || [];
+    setEditingStaffId(u.id);
+    setEmpCode(u.employeeCode);
+    setEmpName(u.name);
+    setEmpJobTitle(u.jobTitle || EXTENDED_ROLE_LABELS[roleKey]);
+    setEmpUsername(u.username);
+    setEmpPassword(u.password);
+    setEmpRole(roleKey);
+    setEmpSecondaryRoles(secondary);
+    setEmpBranchId(meta?.branchId || u.branchId || "BR-01");
+    setEmpCommissionRate(String(meta?.commissionRate ?? 5));
+    setEmpActive(u.active);
+    setEmpPerms(buildPermissionsForExtendedRole(roleKey, u.permissions, secondary));
+  };
+
+  const handleSaveStaffUser = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !isGM || !empName.trim() || !empUsername.trim()) return;
+
+    const cleanCode = (empCode.trim() || generateNextEmployeeCode(staffUsers)).toUpperCase();
+    const baseRole: AdminRole = normalizeAdminRole(empRole);
+    const mergedPerms = mergePermissionsWithSecondaryRoles(baseRole, empSecondaryRoles, empPerms);
+
+    let nextUsers: StaffUser[];
+    if (editingStaffId) {
+      nextUsers = staffUsers.map((u) =>
+        u.id === editingStaffId
+          ? {
+              ...u,
+              employeeCode: cleanCode,
+              name: empName.trim(),
+              jobTitle: empJobTitle.trim() || EXTENDED_ROLE_LABELS[empRole],
+              username: empUsername.trim(),
+              password: empPassword.trim() || u.password,
+              role: baseRole,
+              secondaryRoles: empSecondaryRoles,
+              branchId: empBranchId,
+              active: empActive,
+              permissions: mergedPerms,
+            }
+          : u
+      );
+      recordAudit(currentUser, "تعديل بيانات موظف", `${cleanCode} - ${empName.trim()}`);
+    } else {
+      const created: StaffUser = {
+        id: `u-${Date.now()}`,
+        employeeCode: cleanCode,
+        name: empName.trim(),
+        jobTitle: empJobTitle.trim() || EXTENDED_ROLE_LABELS[empRole],
+        username: empUsername.trim(),
+        password: empPassword.trim() || "123",
+        role: baseRole,
+        secondaryRoles: empSecondaryRoles,
+        branchId: empBranchId,
+        active: empActive,
+        permissions: mergedPerms,
+        createdAt: new Date().toISOString().slice(0, 10),
+      };
+      nextUsers = [created, ...staffUsers];
+      recordAudit(currentUser, "إضافة موظف جديد", `${cleanCode} - ${empName.trim()}`);
     }
 
-    const updatedMetaMap = getStaffMetaMap();
-    const effectivePerms = getEffectivePermissions(user, updatedMetaMap);
-
-    setLoginError("");
-    setLoginUser("");
-    setLoginPass("");
-    setSection(getFirstAllowedSection(roleKey, effectivePerms));
-    reloadAll();
+    saveStaffUsers(nextUsers);
+    saveStaffMeta(cleanCode, {
+      roleKey: empRole,
+      secondaryRoles: empSecondaryRoles,
+      branchId: empBranchId,
+      commissionRate: Math.max(0, Math.min(100, Number(empCommissionRate) || 0)),
+    });
+    resetStaffForm();
+    reloadAllData();
+    showToast("تم حفظ بيانات الموظف.");
   };
+
+  const handleToggleStaffActive = (u: StaffUser) => {
+    if (!currentUser || !isGM) return;
+    const nextUsers = staffUsers.map((item) => (item.id === u.id ? { ...item, active: !item.active } : item));
+    saveStaffUsers(nextUsers);
+    recordAudit(currentUser, u.active ? "إيقاف حساب موظف" : "تفعيل حساب موظف", `${u.employeeCode} - ${u.name}`);
+    reloadAllData();
+  };
+
+  const handleDeleteStaff = (u: StaffUser) => {
+    if (!currentUser || !isGM) return;
+    const res = deleteStaffUser(u.id, currentUser);
+    if (res.ok) {
+      const { nextCustody, nextSessions } = purgeDeletedUserArtifacts(u.employeeCode, {
+        custodyList,
+        sessions: workSessions,
+        purgeSessions: purgeSessionsOnDelete,
+      });
+      saveSpareCustodyList(nextCustody);
+      if (purgeSessionsOnDelete && typeof window !== "undefined") {
+        window.localStorage.setItem("bebo_masr_work_sessions_v1", JSON.stringify(nextSessions));
+      }
+      if (auditUserFilter === u.employeeCode.toUpperCase()) setAuditUserFilter("ALL");
+      recordAudit(currentUser, "أرشفة وحذف يوزر (مع حفظ الكود التاريخي)", `${u.employeeCode} - ${u.name}`);
+    }
+    showToast(res.message);
+    reloadAllData();
+  };
+
+  const handleChangeOwnPass = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const res = changeOwnPassword(currentUser, oldPassInput, newPassInput);
+    setPassMsg(res.message);
+    if (res.ok) {
+      setOldPassInput("");
+      setNewPassInput("");
+      reloadAllData();
+    }
+  };
+
+  const handleLeaveSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const composedReason = leaveTime ? `${leaveReason.trim() || "إجازة"} (وقت: ${leaveTime})` : leaveReason.trim();
+    if (editingLeaveId) {
+      const res = updateLeaveRequest(editingLeaveId, currentUser, {
+        leaveType,
+        fromDate: leaveFrom,
+        toDate: leaveTo || leaveFrom,
+        reason: composedReason,
+      });
+      setLeaveMsg(res.message);
+      if (res.ok) {
+        setEditingLeaveId(null);
+        setLeaveFrom("");
+        setLeaveTo("");
+        setLeaveReason("");
+        reloadAllData();
+      }
+      return;
+    }
+
+    const res = submitLeaveRequest(currentUser, leaveType, leaveFrom, leaveTo || leaveFrom, composedReason);
+    setLeaveMsg(res.message);
+    if (res.ok) {
+      setLeaveFrom("");
+      setLeaveTo("");
+      setLeaveReason("");
+      reloadAllData();
+    }
+  };
+
+  const handleReviewLeave = (leaveId: string, status: LeaveStatus) => {
+    if (!currentUser || !canApproveLeaves) return;
+    reviewLeaveRequest(leaveId, status, currentUser, reviewNotesMap[leaveId] || "");
+    reloadAllData();
+    showToast(status === "approved" ? "تمت الموافقة على الإجازة." : "تم رفض الإجازة.");
+  };
+
+  const handleReturnLeave = (leaveId: string) => {
+    if (!currentUser || !isGM) return;
+    returnLeaveToPending(leaveId, currentUser, reviewNotesMap[leaveId] || "إرجاع للمراجعة");
+    reloadAllData();
+  };
+
+  const handleDeleteLeave = (leaveId: string) => {
+    if (!currentUser || !isGM) return;
+    deleteLeaveRequest(leaveId, currentUser);
+    reloadAllData();
+    showToast("تم حذف طلب الإجازة نهائياً.");
+  };
+
+  const handleResolveReset = (reqId: string) => {
+    if (!currentUser || !isGM) return;
+    const nextPass = (resetPasswordsMap[reqId] || "").trim();
+    if (nextPass.length < 3) return;
+    if (resolvePasswordReset(reqId, nextPass, currentUser)) reloadAllData();
+  };
+
+  const handleRejectReset = (reqId: string) => {
+    if (!currentUser || !isGM) return;
+    rejectPasswordReset(reqId, currentUser, "تم رفض الطلب");
+    reloadAllData();
+  };
+
+  const handlePurgeAudit = () => {
+    if (!currentUser || !isGM) return;
+    const res = purgeAuditLogsByRange(purgeRange, currentUser);
+    reloadAllData();
+    showToast(`تم مسح ${res.deletedCount} سجل (${res.label}).`);
+  };
+
+  const handlePurgeSessionsMonthly = () => {
+    if (!currentUser || !isGM || !sessionPurgeMonth || typeof window === "undefined") return;
+    const kept = workSessions.filter((s) => !(s.loginAt || "").startsWith(sessionPurgeMonth));
+    window.localStorage.setItem("bebo_masr_work_sessions_v1", JSON.stringify(kept));
+    recordAudit(currentUser, "مسح سجل الدخول والخروج الشهري", sessionPurgeMonth);
+    reloadAllData();
+    showToast(`تم مسح سجل الدخول والخروج لشهر ${sessionPurgeMonth}.`);
+  };
+
+  const handleAddManualNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !manualNoteInput.trim()) return;
+    addAdminChangeNote(currentUser, manualNoteInput.trim(), "manual");
+    setManualNoteInput("");
+    reloadAllData();
+  };
+
+  const filteredStaff = useMemo(() => {
+    const q = staffSearch.trim().toLowerCase();
+    if (!q) return staffUsers;
+    return staffUsers.filter(
+      (u) =>
+        u.name.toLowerCase().includes(q) ||
+        u.employeeCode.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q)
+    );
+  }, [staffUsers, staffSearch]);
+
+  const filteredTickets = useMemo(() => {
+    const q = ticketSearch.trim().toUpperCase();
+    return Object.values(tickets).filter((t) => {
+      if (!matchesBranch(t.branchId)) return false;
+      if (!q) return true;
+      return t.id.toUpperCase().includes(q) || t.device.toUpperCase().includes(q) || t.status.toUpperCase().includes(q);
+    });
+  }, [tickets, ticketSearch, activeBranchFilter]);
+
+  const monthSales = useMemo(
+    () =>
+      salesLedger.filter(
+        (s) => (!selectedMonthKey || s.monthKey === selectedMonthKey) && matchesBranch(s.branchId)
+      ),
+    [salesLedger, selectedMonthKey, activeBranchFilter]
+  );
+
+  const salesCommissionSummary = useMemo(
+    () => buildCommissionSummaryBySeller(monthSales, targetRules.sales),
+    [monthSales, targetRules.sales]
+  );
+
+  const totalMonthSalesAmount = useMemo(
+    () => monthSales.reduce((sum, s) => sum + s.amount, 0),
+    [monthSales]
+  );
+  const totalMonthCommissions = useMemo(
+    () => salesCommissionSummary.reduce((sum, r) => sum + r.confirmedComm, 0),
+    [salesCommissionSummary]
+  );
+
+  const salesReadOnlyStock = useMemo(() => {
+    const combined = [...accInventory, ...spareInventory];
+    const q = salesStockSearch.trim().toLowerCase();
+    if (!q) return combined;
+    return combined.filter(
+      (it) => it.name.toLowerCase().includes(q) || it.category.toLowerCase().includes(q)
+    );
+  }, [accInventory, spareInventory, salesStockSearch]);
+
+  const visibleLeaves = useMemo(() => {
+    if (canApproveLeaves) return leaves.filter((l) => matchesBranch(l.branchId));
+    if (!currentUser) return [];
+    return leaves.filter((l) => l.employeeCode.toUpperCase() === currentUser.employeeCode.toUpperCase());
+  }, [leaves, canApproveLeaves, currentUser, activeBranchFilter]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditFilter.trim().toLowerCase();
+    return auditLogs.filter((l) => {
+      if (!matchesBranch(l.branchId)) return false;
+      if (auditUserFilter !== "ALL" && l.employeeCode.toUpperCase() !== auditUserFilter) return false;
+      if (!q) return true;
+      return (
+        l.employeeCode.toLowerCase().includes(q) ||
+        l.staffName.toLowerCase().includes(q) ||
+        l.action.toLowerCase().includes(q) ||
+        l.target.toLowerCase().includes(q)
+      );
+    });
+  }, [auditLogs, auditUserFilter, auditFilter, activeBranchFilter]);
+
+  const cleanedSessions = useMemo(
+    () => workSessions.filter((s) => activeStaffCodes.has(s.employeeCode.toUpperCase())),
+    [workSessions, activeStaffCodes]
+  );
+
+  const customFontsCss = useMemo(
+    () => buildCustomFontsCss(draftDesignExt.customFonts),
+    [draftDesignExt.customFonts]
+  );
+
+  const hasUnappliedDesignChanges = useMemo(
+    () => JSON.stringify(draftDesignExt) !== JSON.stringify(designExt),
+    [draftDesignExt, designExt]
+  );
+
+  const handleExportHrCsv = () => {
+    if (!currentUser || !isGM) return;
+    const rows = staffUsers.map((u) => {
+      const code = u.employeeCode.toUpperCase();
+      const userSessions = cleanedSessions.filter((s) => s.employeeCode.toUpperCase() === code);
+      const firstLogin = userSessions[userSessions.length - 1]?.loginAt
+        ? new Date(userSessions[userSessions.length - 1].loginAt).toLocaleString("ar-EG")
+        : "-";
+      const lastLogout = userSessions[0]?.logoutAt
+        ? new Date(userSessions[0].logoutAt).toLocaleString("ar-EG")
+        : "نشط/انقطاع";
+      const totalMins = userSessions.reduce((sum, s) => sum + (Number(s.durationMinutes) || 0), 0);
+      const commRow = salesCommissionSummary.find((c) => c.code === code);
+      return {
+        code,
+        name: u.name,
+        firstLogin,
+        lastLogout,
+        activeHours: (totalMins / 60).toFixed(1),
+        targetStatus: commRow ? (commRow.reachedTarget ? "محقق" : "أقل من التارجت") : "-",
+        confirmedCommission: commRow?.confirmedComm ?? 0,
+      };
+    });
+    exportHrAndCommissionsCsv(rows, selectedMonthKey);
+    recordAudit(currentUser, "تصدير شيت HR والعمولات CSV", selectedMonthKey);
+  };
+
+  if (!authChecked) {
+    return <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[#0b0c10] text-zinc-300">جاري التحميل...</div>;
+  }
 
   if (!currentUser) {
     return (
-      <div
-        dir="rtl"
-        className="flex min-h-screen items-center justify-center bg-[#0b0c10] px-5 text-zinc-100"
-      >
-        <div className="w-full max-w-md space-y-4 rounded-2xl border border-white/15 bg-[#12141a] p-6">
-          <p className="text-xs font-bold tracking-[0.2em] text-zinc-400 uppercase">
-            {siteName} STAFF LOGIN
-          </p>
-          <h1 className="text-2xl font-extrabold text-white">دخول لوحة التحكم</h1>
-
-          {!showForgotForm ? (
-            <form onSubmit={handleLogin} className="space-y-3">
-              <p className="text-xs text-zinc-400">
-                تجريبي:{" "}
-                <span className="font-mono text-zinc-200">admin</span> /{" "}
-                <span className="font-mono text-zinc-200">design</span> /{" "}
-                <span className="font-mono text-zinc-200">sales</span> /{" "}
-                <span className="font-mono text-zinc-200">storekeeper</span> /{" "}
-                <span className="font-mono text-zinc-200">tickets</span> /{" "}
-                <span className="font-mono text-zinc-200">tech</span>{" "}
-                (الباسورد:{" "}
-                <span className="font-mono text-zinc-200">123</span>)
-              </p>
-              <input
-                value={loginUser}
-                onChange={(e) => setLoginUser(e.target.value)}
-                placeholder="اسم المستخدم"
-                className="w-full rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none"
-              />
-              <input
-                type="password"
-                value={loginPass}
-                onChange={(e) => setLoginPass(e.target.value)}
-                placeholder="الرقم السري"
-                className="w-full rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none"
-              />
-              {loginError && (
-                <p className="text-xs font-bold text-rose-300">{loginError}</p>
-              )}
-              <div className="flex items-center justify-between pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowForgotForm(true);
-                    setForgotMsg("");
-                  }}
-                  className="text-xs text-sky-300 hover:underline"
-                >
-                  نسيت الرقم السري؟
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-full bg-white px-6 py-2.5 text-sm font-extrabold text-zinc-950"
-                >
-                  دخول
-                </button>
-              </div>
+      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[#0b0c10] px-4 text-zinc-100">
+        <div className="w-full max-w-md rounded-3xl border border-white/15 bg-[#12141a] p-7 shadow-2xl">
+          <div className="mb-6 text-center">
+            <p className="text-xs font-bold tracking-[0.22em] text-zinc-400 uppercase">ADMIN PORTAL</p>
+            <h1 className="mt-2 text-3xl font-black text-white">تسجيل دخول الإدارة</h1>
+          </div>
+          {!resetMode ? (
+            <form onSubmit={handleLoginSubmit} className="space-y-4">
+              <input type="text" value={loginUsername} onChange={(e) => setLoginUsername(e.target.value)} placeholder="اسم المستخدم" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none" />
+              <input type="password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="الرقم السري" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none" />
+              {loginError && <p className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs font-bold text-rose-300">{loginError}</p>}
+              <button type="submit" className="w-full rounded-full bg-white py-3 text-sm font-black text-zinc-950">دخول</button>
+              <button type="button" onClick={() => { setResetMode(true); setResetMsg(""); }} className="w-full text-center text-xs text-zinc-400 hover:text-white">نسيت الرقم السري؟ إرسال طلب استرجاع</button>
             </form>
           ) : (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const res = requestPasswordReset(forgotCode, forgotUser);
-                setForgotMsg(res.message);
-                if (res.ok) {
-                  setForgotCode("");
-                  setForgotUser("");
-                }
-              }}
-              className="space-y-3"
-            >
-              <p className="text-xs text-zinc-400">
-                أدخل الكود الوظيفي واسم المستخدم لإرسال طلب استرجاع للمدير
-                العام.
-              </p>
-              <input
-                value={forgotCode}
-                onChange={(e) => setForgotCode(e.target.value)}
-                placeholder="الكود الوظيفي (مثال: EMP-003)"
-                className="w-full rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none"
-              />
-              <input
-                value={forgotUser}
-                onChange={(e) => setForgotUser(e.target.value)}
-                placeholder="اسم المستخدم"
-                className="w-full rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none"
-              />
-              {forgotMsg && (
-                <p className="text-xs font-bold text-emerald-300">
-                  {forgotMsg}
-                </p>
-              )}
-              <div className="flex items-center justify-between pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowForgotForm(false)}
-                  className="text-xs text-zinc-400 hover:text-white"
-                >
-                  رجوع لتسجيل الدخول
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-full bg-white px-5 py-2 text-xs font-extrabold text-zinc-950"
-                >
-                  إرسال الطلب
-                </button>
-              </div>
+            <form onSubmit={handleRequestResetSubmit} className="space-y-4">
+              <input type="text" value={resetCode} onChange={(e) => setResetCode(e.target.value)} placeholder="الكود الوظيفي" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none" />
+              <input type="text" value={resetUsername} onChange={(e) => setResetUsername(e.target.value)} placeholder="اسم المستخدم" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none" />
+              {resetMsg && <p className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">{resetMsg}</p>}
+              <button type="submit" className="w-full rounded-full bg-white py-3 text-sm font-black text-zinc-950">إرسال الطلب</button>
+              <button type="button" onClick={() => setResetMode(false)} className="w-full text-center text-xs text-zinc-400 hover:text-white">العودة</button>
             </form>
           )}
-
-          <div className="border-t border-white/10 pt-3">
-            <Link href="/" className="text-xs text-zinc-400 hover:text-white">
-              الرجوع للموقع
-            </Link>
-          </div>
         </div>
       </div>
     );
   }
 
-  const activeMeta = staffMetaMap[currentUser.employeeCode.toUpperCase()];
-  const activeRoleKey = resolveRoleKeyForUser(currentUser, staffMetaMap);
-  const perms = getEffectivePermissions(currentUser, staffMetaMap);
-  const isSuperAdmin =
-    currentUser.role === "super_admin" || activeRoleKey === "super_admin";
-  const isStorekeeperOnly = !isSuperAdmin && activeRoleKey === "storekeeper";
-  const isTechnicianOnly = !isSuperAdmin && activeRoleKey === "technician";
+  const navItems: { id: AdminSection; label: string; badge?: number }[] = [
+    { id: "dashboard", label: "الرئيسية" },
+    ...(effectivePermissions.canManageStore ? [{ id: "store" as const, label: "المتجر والأقسام" }] : []),
+    ...(effectivePermissions.canManageTickets ? [{ id: "tickets" as const, label: "تذاكر الصيانة" }] : []),
+    ...(effectivePermissions.canManageWarehouse || isGM
+      ? [{ id: "warehouse" as const, label: "المخازن والمرتجعات", badge: pendingReturnsCount || pendingDrafts.length || undefined }]
+      : []),
+    ...(effectivePermissions.canManageSales ? [{ id: "sales" as const, label: "المبيعات والعمولات" }] : []),
+    ...(effectivePermissions.canManageSettings || effectivePermissions.canManageBranch
+      ? [{ id: "settings" as const, label: "التصميم والفروع" }]
+      : []),
+    ...(effectivePermissions.canManageUsers
+      ? [{ id: "users" as const, label: "الموظفون والجلسات", badge: resetRequests.filter((r) => r.status === "pending").length || undefined }]
+      : []),
+    { id: "leaves", label: "الإجازات", badge: canApproveLeaves ? leaves.filter((l) => l.status === "pending").length || undefined : undefined },
+    ...(effectivePermissions.canViewAuditLog ? [{ id: "audit" as const, label: "سجل التحركات" }] : []),
+  ];
 
-  const canBrandingStudio = isSuperAdmin || activeRoleKey === "store_admin";
-  const canSheetImporter = isSuperAdmin || activeRoleKey === "storekeeper";
-  const canSalesPanel = isSuperAdmin || activeRoleKey === "sales";
-
-  const pendingAccDrafts = pendingDrafts.filter(
-    (d) => d.target === "accessories"
-  );
-  const pendingSpareDrafts = pendingDrafts.filter(
-    (d) => d.target === "spare_parts"
-  );
-
-  const monthKey = getCurrentMonthKey();
-  const currentCommissionRate = Number(activeMeta?.commissionRate || 0);
-  const mySales = isSuperAdmin
-    ? salesLedger
-    : salesLedger.filter((s) => s.sellerCode === currentUser.employeeCode);
-  const monthSales = mySales.filter((s) => s.monthKey === monthKey);
-  const totalMonthSalesAmount = monthSales.reduce((acc, s) => acc + s.amount, 0);
-  const confirmedMonthCommission = monthSales
-    .filter((s) => s.status === "confirmed")
-    .reduce((acc, s) => acc + s.commissionAmount, 0);
-  const pendingMonthCommission = monthSales
-    .filter((s) => s.status === "pending")
-    .reduce((acc, s) => acc + s.commissionAmount, 0);
-
-  const visibleCustody = isTechnicianOnly
-    ? custodyList.filter(
-        (c) =>
-          c.technicianCode.toUpperCase() ===
-            currentUser.employeeCode.toUpperCase() ||
-          (c.technicianUsername || "").toLowerCase() ===
-            currentUser.username.toLowerCase()
-      )
-    : custodyList;
-
-  const returnedCustodyList = custodyList.filter((c) =>
-    ["returned_ok", "defective", "bad_install"].includes(c.status)
-  );
-
-  const lowStockSpares = spareInventory.filter(
-    (i) => i.quantity <= (i.minStock ?? 3)
-  );
-  const lowStockAccs = accInventory.filter(
-    (i) => i.quantity <= (i.minStock ?? 3)
-  );
-
-  const pendingResetsCount = resetRequests.filter(
-    (r) => r.status === "pending"
-  ).length;
-  const pendingLeavesCount = leaves.filter((l) => l.status === "pending").length;
-
-  const visibleLeaves = isSuperAdmin
-    ? leaves
-    : leaves.filter((l) => l.employeeCode === currentUser.employeeCode);
-
-  const handleBgFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || "");
-      setBgImage(dataUrl);
-      saveSiteSettings({ siteName, bgImage: dataUrl, fontFamily, fontSize });
-      recordAudit(currentUser, "رفع خلفية محلية للموقع", file.name);
-      setBrandingMsg(`تم تطبيق الخلفية المحلية (${file.name}).`);
-      reloadAll();
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleSheetFileUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    const defaultCat =
-      sheetTarget === "spare_parts" ? "قطع غيار" : categories[0] || "إكسسوارات";
-    const parsed = parseSheetToInventory(text, defaultCat, FALLBACK_IMAGE);
-
-    if (sheetTarget === "spare_parts") {
-      setPreviewSpare(parsed);
-      setPreviewAcc([]);
-      setSheetDiffs(computePriceDiffs(spareInventory, parsed));
-    } else {
-      setPreviewAcc(parsed);
-      setPreviewSpare([]);
-      setSheetDiffs(computePriceDiffs(accInventory, parsed));
-    }
-    setSheetMsg(
-      `تمت قراءة ${parsed.length} صنف من (${file.name}). راجع المعاينة ثم اضغط إرسال المسودة.`
-    );
-  };
-
-  const handleFetchGoogleSheet = async () => {
-    const csvUrl = toGoogleSheetsCsvUrl(sheetUrl);
-    if (!csvUrl) {
-      setSheetMsg("أدخل رابط Google Sheets أو CSV.");
-      return;
-    }
-    try {
-      const res = await fetch(csvUrl);
-      if (!res.ok) throw new Error("تعذر جلب الشيت");
-      const text = await res.text();
-      const defaultCat =
-        sheetTarget === "spare_parts"
-          ? "قطع غيار"
-          : categories[0] || "إكسسوارات";
-      const parsed = parseSheetToInventory(text, defaultCat, FALLBACK_IMAGE);
-
-      if (sheetTarget === "spare_parts") {
-        setPreviewSpare(parsed);
-        setPreviewAcc([]);
-        setSheetDiffs(computePriceDiffs(spareInventory, parsed));
-      } else {
-        setPreviewAcc(parsed);
-        setPreviewSpare([]);
-        setSheetDiffs(computePriceDiffs(accInventory, parsed));
-      }
-      setSheetMsg(`تم جلب ${parsed.length} صنف من الشيت.`);
-    } catch {
-      setSheetMsg(
-        "تأكد أن الشيت منشور للعامة أو ارفعه كملف CSV/Excel مباشرة."
-      );
-    }
-  };
-
-  const handleSendSheetDraft = () => {
-    const items = sheetTarget === "spare_parts" ? previewSpare : previewAcc;
-    if (items.length === 0) return;
-
-    const draft: PendingSheetDraft = {
-      id: `draft-${Date.now()}`,
-      target: sheetTarget,
-      mode: sheetMode,
-      uploadedByCode: currentUser.employeeCode,
-      uploadedByName: currentUser.name,
-      createdAt: new Date().toLocaleString("ar-EG"),
-      diffs: sheetDiffs,
-      items,
-    };
-
-    savePendingSheetDrafts([draft, ...pendingDrafts]);
-    recordAudit(
-      currentUser,
-      sheetTarget === "spare_parts"
-        ? "إرسال شيت قطع غيار لمشرف الصيانة"
-        : "إرسال شيت إكسسوارات لمنسق المتجر",
-      `${items.length} صنف`
-    );
-    setSheetMsg(
-      sheetTarget === "spare_parts"
-        ? "تم إرسال شيت قطع الغيار كمسودة لمشرف الصيانة."
-        : "تم إرسال شيت الإكسسوارات كمسودة لمنسق المتجر."
-    );
-    setPreviewSpare([]);
-    setPreviewAcc([]);
-    setSheetDiffs([]);
-    reloadAll();
-  };
-
-  const handleApproveDraft = (draft: PendingSheetDraft) => {
-    if (draft.target === "accessories") {
-      const nextAcc =
-        draft.mode === "replace"
-          ? draft.items
-          : [...draft.items, ...accInventory];
-      saveAccessoriesInventory(nextAcc);
-      const storeProds = inventoryToStoreProducts(nextAcc);
-      const newCats = Array.from(
-        new Set([
-          ...categories,
-          ...nextAcc.map((p) => p.category).filter(Boolean),
-        ])
-      );
-      saveCategories(newCats);
-      saveProducts(storeProds);
-      window.dispatchEvent(new Event("store-updated"));
-      recordAudit(
-        currentUser,
-        "اعتماد ونشر شيت الإكسسوارات",
-        `${draft.items.length} صنف`
-      );
-      setBrandingMsg("تم اعتماد شيت الإكسسوارات وتحديث المتجر والسيلز.");
-    } else {
-      const nextSpare =
-        draft.mode === "replace"
-          ? draft.items
-          : [...draft.items, ...spareInventory];
-      saveSparePartsInventory(nextSpare);
-      recordAudit(
-        currentUser,
-        "اعتماد شيت قطع الغيار",
-        `${draft.items.length} صنف`
-      );
-      setTicketMsg("تم اعتماد شيت قطع الغيار وتحديث العهدة والسيلز.");
-    }
-
-    savePendingSheetDrafts(pendingDrafts.filter((d) => d.id !== draft.id));
-    reloadAll();
-  };
-
-  const handleRejectDraft = (draft: PendingSheetDraft) => {
-    savePendingSheetDrafts(pendingDrafts.filter((d) => d.id !== draft.id));
-    recordAudit(
-      currentUser,
-      "رفض مسودة شيت مخزن",
-      `${draft.target} (${draft.items.length} صنف)`
-    );
-    reloadAll();
-  };
-
-  const handleRecordSale = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSalesPanel) return;
-    const amountNum = Number(saleAmount);
-    if (!saleItemName.trim() || !amountNum || amountNum <= 0) {
-      setSaleMsg("أدخل اسم الصنف وقيمة بيع صحيحة.");
-      return;
-    }
-    const entry = recordSaleEntry(
-      currentUser,
-      saleItemName,
-      amountNum,
-      currentCommissionRate,
-      saleCustomerType,
-      saleStatus
-    );
-    recordAudit(
-      currentUser,
-      "تسجيل مبيعات وعمولة",
-      `${entry.itemName} (${entry.amount} ج.م • عمولة ${entry.commissionAmount} ج.م)`
-    );
-    setSaleMsg(`تم تسجيل البيع • عمولتك: ${entry.commissionAmount} ج.م`);
-    setSaleItemName("");
-    setSaleAmount("");
-    reloadAll();
-  };
-
-  const handleTicketSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!perms.canManageTickets) return;
-    const cleanId = normalizeTicketId(ticketId);
-    if (!cleanId || !device.trim()) {
-      setTicketMsg("اكتب الكود والجهاز.");
-      return;
-    }
-    const saved = saveTicketToStorage({
-      id: cleanId,
-      device,
-      status: status.trim() || "جاري الفحص",
-      note,
-    });
-    recordAudit(
-      currentUser,
-      "حفظ/تحديث تذكرة صيانة",
-      `#${saved.id} - ${saved.status}`
-    );
-    setTicketMsg(`تم حفظ #${saved.id}`);
-    setTicketId("");
-    setDevice("");
-    setNote("");
-    reloadAll();
-  };
-
-  const handleDeleteAnyTicket = (t: Ticket) => {
-    if (!perms.canManageTickets || isTechnicianOnly) return;
-    deleteStoredTicket(t.id);
-    const all = getAllTickets();
-    if (all[t.id]) {
-      saveTicketToStorage({
-        id: t.id,
-        device: t.device,
-        status: "ملغاة",
-        note: "تم حذف/إلغاء التذكرة بواسطة مشرف الصيانة",
-      });
-    }
-    recordAudit(currentUser, "حذف/إلغاء تذكرة صيانة", `#${t.id}`);
-    reloadAll();
-  };
-
-  const handleAddCustody = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!perms.canManageTickets || isTechnicianOnly) return;
-    if (!custodyPartName.trim()) {
-      setCustodyMsg("أدخل اسم قطعة الغيار.");
-      return;
-    }
-    const lookup = custodyTechLookup.trim().toLowerCase();
-    const matchedTech = staffList.find(
-      (u) =>
-        u.employeeCode.toLowerCase() === lookup ||
-        u.username.toLowerCase() === lookup
-    );
-    if (!matchedTech) {
-      setCustodyMsg("اكتب كود أو يوزر فني صحيح (مثال: EMP-006 أو tech1).");
-      return;
-    }
-
-    const item: SparePartCustody = {
-      id: `cust-${Date.now()}`,
-      ticketId: custodyTicketId.trim()
-        ? normalizeTicketId(custodyTicketId) || custodyTicketId.trim()
-        : "بدون تذكرة",
-      partName: custodyPartName.trim(),
-      quantity: Math.max(1, Number(custodyQty) || 1),
-      technicianCode: matchedTech.employeeCode,
-      technicianUsername: matchedTech.username,
-      technicianName: matchedTech.name,
-      status: "in_use",
-      returnConfirmed: false,
-      createdAt: new Date().toLocaleString("ar-EG"),
-    };
-
-    saveSpareCustodyList([item, ...custodyList]);
-    recordAudit(
-      currentUser,
-      "صرف عهدة قطعة غيار لفني",
-      `${item.technicianCode} (${item.technicianUsername}) - ${item.partName} (×${item.quantity})`
-    );
-    setCustodyMsg(
-      `تم تسجيل العهدة على الفني ${item.technicianCode} / ${item.technicianUsername}.`
-    );
-    setCustodyTicketId("");
-    setCustodyPartName("");
-    setCustodyQty("1");
-    reloadAll();
-  };
-
-  const handleCustodyStatusChange = (id: string, nextStatus: CustodyStatus) => {
-    if (!perms.canManageTickets) return;
-    const target = custodyList.find((c) => c.id === id);
-    if (!target) return;
-    const next = custodyList.map((c) =>
-      c.id === id
-        ? {
-            ...c,
-            status: nextStatus,
-            returnConfirmed: false,
-            updatedAt: new Date().toLocaleString("ar-EG"),
-          }
-        : c
-    );
-    saveSpareCustodyList(next);
-    recordAudit(
-      currentUser,
-      `تحديث حالة عهدة: ${CUSTODY_STATUS_LABELS[nextStatus]}`,
-      `${target.technicianCode} - ${target.partName}`
-    );
-    reloadAll();
-  };
-
-  const handleConfirmCustodyReturn = (item: SparePartCustody) => {
-    if (!isStorekeeperOnly && !isSuperAdmin) return;
-    const next = custodyList.map((c) =>
-      c.id === item.id
-        ? {
-            ...c,
-            returnConfirmed: true,
-            updatedAt: new Date().toLocaleString("ar-EG"),
-          }
-        : c
-    );
-    saveSpareCustodyList(next);
-    recordAudit(
-      currentUser,
-      "تأكيد استلام مرتجع في المخزن",
-      `${item.technicianCode} - ${item.partName} (${CUSTODY_STATUS_LABELS[item.status]})`
-    );
-    reloadAll();
-  };
-
-  const handleDeleteCustody = (item: SparePartCustody) => {
-    if (!perms.canManageTickets || isTechnicianOnly) return;
-    saveSpareCustodyList(custodyList.filter((c) => c.id !== item.id));
-    recordAudit(
-      currentUser,
-      "حذف/إلغاء عهدة قطعة غيار",
-      `${item.technicianCode} - ${item.partName}`
-    );
-    reloadAll();
-  };
-
-  const handleProductSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!perms.canManageStore || isStorekeeperOnly) return;
-    if (!prodName.trim() || !prodPrice.trim()) {
-      setStoreMsg("اكتب الاسم والسعر.");
-      return;
-    }
-    const saved = upsertProduct({
-      id: editingProductId ?? undefined,
-      name: prodName,
-      price: Number(prodPrice),
-      category: prodCategory,
-      image: prodImage || FALLBACK_IMAGE,
-    });
-    window.dispatchEvent(new Event("store-updated"));
-    recordAudit(
-      currentUser,
-      editingProductId ? "تعديل منتج" : "إضافة منتج",
-      saved.name
-    );
-    setStoreMsg(`تم حفظ "${saved.name}" وتحديث الموقع.`);
-    setEditingProductId(null);
-    setProdName("");
-    setProdPrice("");
-    setProdImage("");
-    reloadAll();
-  };
-
-  const handleAddStaff = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!perms.canManageUsers) return;
-    if (
-      !empCode.trim() ||
-      !empName.trim() ||
-      !empUsername.trim() ||
-      !empPassword.trim()
-    ) {
-      setStaffMsg("أكمل الكود الوظيفي، الاسم، اليوزر، والرقم السري.");
-      return;
-    }
-    const code = empCode.trim().toUpperCase();
-    const exists = staffList.some(
-      (u) =>
-        u.username.toLowerCase() === empUsername.trim().toLowerCase() ||
-        u.employeeCode.toUpperCase() === code
-    );
-    if (exists) {
-      setStaffMsg("الكود الوظيفي أو اسم المستخدم مستخدم بالفعل.");
-      return;
-    }
-
-    const baseRole: AdminRole = mapExtendedRoleToBase(empRoleKey);
-    const resolvedPerms =
-      empRoleKey === "custom"
-        ? empPerms
-        : buildPermissionsForExtendedRole(
-            empRoleKey,
-            getPermissionsForRole(baseRole, empPerms)
-          );
-
-    const newUser: StaffUser = {
-      id: `u-${Date.now()}`,
-      employeeCode: code,
-      name: empName.trim(),
-      jobTitle: empTitle.trim() || EXTENDED_ROLE_LABELS[empRoleKey],
-      username: empUsername.trim(),
-      password: empPassword,
-      role: baseRole,
-      active: true,
-      permissions: resolvedPerms,
-      createdAt: new Date().toISOString().slice(0, 10),
-    };
-
-    saveStaffUsers([...staffList, newUser]);
-    saveStaffMeta(code, {
-      roleKey: empRoleKey,
-      commissionRate: Math.max(0, Math.min(100, Number(empCommission) || 0)),
-    });
-
-    recordAudit(
-      currentUser,
-      "إضافة موظف جديد",
-      `${code} - ${newUser.name} (${EXTENDED_ROLE_LABELS[empRoleKey]})`
-    );
-    setStaffMsg(
-      `تم إضافة الموظف ${code} بدور ${EXTENDED_ROLE_LABELS[empRoleKey]}.`
-    );
-    setEmpCode("");
-    setEmpName("");
-    setEmpTitle("");
-    setEmpUsername("");
-    setEmpPassword("");
-    setEmpCommission("0");
-    reloadAll();
+  const sampleTicket = Object.values(tickets)[0] || {
+    id: "REP-1024",
+    device: "iPhone 15 Pro",
+    status: "قيد الإصلاح",
+    note: "جاري اختبار المكونات بعد الصيانة",
   };
 
   return (
-    <div
-      dir="rtl"
-      style={{
-        fontFamily:
-          BRANDING_FONT_CSS[branding.fontFamily] || FONT_FAMILY_MAP[fontFamily],
-        fontSize: FONT_SIZE_MAP[fontSize],
-      }}
-      className="relative min-h-screen overflow-x-hidden bg-[#0b0c10] px-5 py-10 text-zinc-100"
-    >
-      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
-        <img
-          src={bgImage || DEFAULT_BG_IMAGE}
-          alt=""
-          aria-hidden="true"
-          style={{
-            opacity: branding.bgOpacity,
-            filter: `blur(${branding.bgBlurPx}px) contrast(${branding.bgContrast}%)`,
-            objectFit: branding.imageFit,
-          }}
-          className="h-full w-full scale-105"
-        />
-        <div className="absolute inset-0 bg-gradient-to-b from-[#0b0c10]/75 via-[#0b0c10]/75 to-[#0b0c10]/95" />
-      </div>
+    <div dir="rtl" className="min-h-screen bg-[#0b0c10] text-zinc-100">
+      {customFontsCss && <style>{customFontsCss}</style>}
+      {toastMessage && (
+        <div className="fixed bottom-5 left-5 z-50 rounded-2xl border border-white/20 bg-[#12141a] px-5 py-3 text-sm font-bold text-white shadow-2xl">
+          {toastMessage}
+        </div>
+      )}
 
-      <div className="relative z-10 mx-auto max-w-6xl space-y-8">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-6">
-          <div
-            style={{
-              textAlign: branding.headingAlign,
-              transform: `translateY(${branding.headingOffsetY}px)`,
-            }}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-xs font-bold tracking-[0.2em] text-zinc-400 uppercase">
-                {siteName} ADMIN
-              </p>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                  online
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-amber-500/20 text-amber-300"
-                }`}
-              >
-                {online ? "متصل" : "أوفلاين (حفظ محلي)"}
-              </span>
-              {queueCount > 0 && (
-                <span className="rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-bold text-sky-300">
-                  طابور مزامنة: {queueCount}
-                </span>
-              )}
-            </div>
-            <h1 className="mt-1 text-2xl font-extrabold text-white">
-              {currentUser.name}{" "}
-              <span className="rounded-full bg-white/10 px-3 py-0.5 text-xs font-bold text-emerald-300">
-                {currentUser.employeeCode} •{" "}
-                {getStaffDisplayRole(currentUser, staffMetaMap)}
-              </span>
-            </h1>
+      {/* Fixed Admin Header (isolated from coordinator theme) */}
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0b0c10]/95 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <button type="button" onClick={() => setMobileMenuOpen((v) => !v)} className="rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-xs font-bold text-white lg:hidden">القائمة</button>
+            <span className="text-lg font-black text-white">لوحة الإدارة</span>
+            <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${isOnline ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
+              {isOnline ? "أونلاين" : `أوفلاين (${queuedCount})`}
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {isSuperAdmin && (
-              <button
-                type="button"
-                onClick={() => setSection("overview")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                  section === "overview"
-                    ? "bg-white text-zinc-950"
-                    : "border border-white/15"
-                }`}
-              >
-                الملخص التنفيذي
+            {pendingReturnsCount > 0 && (isGM || effectivePermissions.canManageWarehouse) && (
+              <button type="button" onClick={() => setActiveSection("warehouse")} className="rounded-full border border-amber-400/50 bg-amber-500/15 px-3.5 py-1.5 text-xs font-black text-amber-200">
+                مرتجعات المخزن ({pendingReturnsCount})
               </button>
             )}
-            {canSalesPanel && (
-              <button
-                type="button"
-                onClick={() => setSection("sales")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                  section === "sales"
-                    ? "bg-white text-zinc-950"
-                    : "border border-white/15"
-                }`}
-              >
-                المبيعات والعمولات والمخزون
-              </button>
+            {isGM && (
+              <>
+                <button type="button" onClick={handleExportHrCsv} className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-black text-emerald-200">
+                  تصدير HR / العمولات CSV
+                </button>
+                <select value={activeBranchFilter} onChange={(e) => setActiveBranchFilter(e.target.value)} className="rounded-xl border border-white/15 bg-[#12141a] px-3 py-2 text-xs font-bold text-white outline-none">
+                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select>
+              </>
             )}
-            {(isStorekeeperOnly ||
-              perms.canManageStore ||
-              perms.canManageSettings) && (
-              <button
-                type="button"
-                onClick={() => setSection("store")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                  section === "store"
-                    ? "bg-white text-zinc-950"
-                    : "border border-white/15"
-                }`}
-              >
-                {isStorekeeperOnly
-                  ? "شيتات ومرتجعات المخزن"
-                  : "المتجر والبراندنج"}
-              </button>
-            )}
-            {perms.canManageTickets && (
-              <button
-                type="button"
-                onClick={() => setSection("tickets")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                  section === "tickets"
-                    ? "bg-white text-zinc-950"
-                    : "border border-white/15"
-                }`}
-              >
-                {isTechnicianOnly ? "تذاكري وعهدتي" : "الصيانة والعهدة"}
-              </button>
-            )}
-            {isSuperAdmin && (
-              <button
-                type="button"
-                onClick={() => setSection("instructions")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                  section === "instructions"
-                    ? "bg-white text-zinc-950"
-                    : "border border-white/15"
-                }`}
-              >
-                الإنستركشن
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setSection("leaves")}
-              className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                section === "leaves"
-                  ? "bg-white text-zinc-950"
-                  : "border border-white/15"
-              }`}
-            >
-              {isSuperAdmin ? "اعتماد الإجازات" : "طلب إجازة"}
-              {isSuperAdmin && pendingLeavesCount > 0 && (
-                <span className="mr-1.5 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] text-zinc-950">
-                  {pendingLeavesCount}
-                </span>
-              )}
-            </button>
-            {isSuperAdmin && (
-              <button
-                type="button"
-                onClick={() => setSection("resets")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                  section === "resets"
-                    ? "bg-white text-zinc-950"
-                    : "border border-white/15"
-                }`}
-              >
-                طلبات الباسورد
-                {pendingResetsCount > 0 && (
-                  <span className="mr-1.5 rounded-full bg-rose-400 px-1.5 py-0.5 text-[10px] text-zinc-950">
-                    {pendingResetsCount}
-                  </span>
-                )}
-              </button>
-            )}
-            {perms.canManageUsers && (
-              <button
-                type="button"
-                onClick={() => setSection("staff")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                  section === "staff"
-                    ? "bg-white text-zinc-950"
-                    : "border border-white/15"
-                }`}
-              >
-                الموظفون والعمولات
-              </button>
-            )}
-            {isSuperAdmin && (
-              <button
-                type="button"
-                onClick={() => setSection("changes")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                  section === "changes"
-                    ? "bg-white text-zinc-950"
-                    : "border border-white/15"
-                }`}
-              >
-                التعديلات الإدارية
-              </button>
-            )}
-            {perms.canViewAuditLog && (
-              <button
-                type="button"
-                onClick={() => setSection("audit")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold ${
-                  section === "audit"
-                    ? "bg-white text-zinc-950"
-                    : "border border-white/15"
-                }`}
-              >
-                سجل النشاط والعمل
-              </button>
-            )}
-            <Link
-              href="/"
-              className="rounded-full border border-white/15 px-4 py-1.5 text-xs font-bold"
-            >
-              الموقع
-            </Link>
-            <button
-              type="button"
-              onClick={() => {
-                logoutStaff();
-                reloadAll();
-              }}
-              className="rounded-full border border-rose-500/40 px-4 py-1.5 text-xs font-bold text-rose-300"
-            >
-              خروج
-            </button>
+            <a href="/" target="_blank" rel="noopener noreferrer" className="rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-xs font-bold text-zinc-200">فتح الموقع</a>
+            <button type="button" onClick={handleLogout} className="rounded-full border border-rose-500/35 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-300">خروج</button>
           </div>
         </div>
+      </header>
 
-        <div
-          style={{ transform: `translateX(${branding.bodyOffsetX}px)` }}
-          className="space-y-8"
-        >
-          {section === "overview" && isSuperAdmin && (
-            <div className="space-y-6">
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                  <p className="text-xs text-zinc-400">
-                    مبيعات الشهر ({monthKey})
-                  </p>
-                  <p className="mt-1 text-2xl font-extrabold text-white">
-                    {totalMonthSalesAmount.toFixed(2)} ج.م
-                  </p>
-                  <p className="mt-1 text-[11px] text-emerald-300">
-                    عمولات مؤكدة: {confirmedMonthCommission.toFixed(2)} ج.م
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                  <p className="text-xs text-zinc-400">تذاكر الصيانة النشطة</p>
-                  <p className="mt-1 text-2xl font-extrabold text-sky-300">
-                    {
-                      Object.values(tickets).filter(
-                        (t) =>
-                          t.status !== "جاهز للاستلام" && t.status !== "ملغاة"
-                      ).length
-                    }
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                  <p className="text-xs text-zinc-400">تنبيهات النواقص</p>
-                  <p className="mt-1 text-2xl font-extrabold text-amber-300">
-                    {lowStockSpares.length + lowStockAccs.length} صنف
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                  <p className="text-xs text-zinc-400">طلبات معلقة للإدارة</p>
-                  <p className="mt-1 text-2xl font-extrabold text-rose-300">
-                    {pendingLeavesCount + pendingResetsCount}
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-2 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                <h2 className="text-base font-extrabold text-white">
-                  آخر تحركات الموظفين
-                </h2>
-                {auditLogs.slice(0, 6).map((log) => (
-                  <div
-                    key={log.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-2.5 text-xs"
-                  >
-                    <div>
-                      <span className="font-mono font-bold text-emerald-300">
-                        {log.employeeCode}
-                      </span>
-                      <span className="mx-2 font-bold text-white">
-                        {log.staffName}
-                      </span>
-                      <span className="text-zinc-300">— {log.action}</span>
-                    </div>
-                    <span className="font-mono text-zinc-500">
-                      {log.createdAt}
-                    </span>
-                  </div>
-                ))}
+      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[260px_1fr]">
+        <aside className={`space-y-4 lg:block ${mobileMenuOpen ? "block" : "hidden"}`}>
+          <div className="rounded-2xl border border-white/10 bg-[#12141a] p-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-sm font-black text-zinc-950">{getInitials(currentUser.name)}</div>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-extrabold text-white">{currentUser.name}</p>
+                <p className="truncate text-xs text-zinc-400">
+                  {currentUser.employeeCode} • {isDesignArchitect ? "مصمم المشروع" : getStaffDisplayRole(currentUser, staffMetaMap)}
+                </p>
               </div>
             </div>
-          )}
+          </div>
 
-          {section === "sales" && canSalesPanel && (
-            <div className="space-y-6">
-              <div className="grid gap-4 sm:grid-cols-4">
-                <div className="rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                  <p className="text-xs text-zinc-400">نسبتك المحددة</p>
-                  <p className="mt-1 text-2xl font-extrabold text-amber-300">
-                    {currentCommissionRate}%
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                  <p className="text-xs text-zinc-400">
-                    مبيعات الشهر ({monthKey})
-                  </p>
-                  <p className="mt-1 text-2xl font-extrabold text-white">
-                    {totalMonthSalesAmount.toFixed(2)} ج.م
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                  <p className="text-xs text-zinc-400">عمولة مؤكدة</p>
-                  <p className="mt-1 text-2xl font-extrabold text-emerald-300">
-                    {confirmedMonthCommission.toFixed(2)} ج.م
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                  <p className="text-xs text-zinc-400">عمولة مبدئية</p>
-                  <p className="mt-1 text-2xl font-extrabold text-sky-300">
-                    {pendingMonthCommission.toFixed(2)} ج.م
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-lg font-extrabold text-white">
-                    المتاح في المخزن (قطع غيار + إكسسوارات)
-                  </h2>
-                  <input
-                    value={salesSearch}
-                    onChange={(e) => setSalesSearch(e.target.value)}
-                    placeholder="ابحث..."
-                    className="rounded-xl border border-white/15 bg-[#0b0c10] px-3.5 py-2 text-xs outline-none"
-                  />
-                </div>
-                <div className="grid gap-4 md:grid-cols-2">
-                  <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4">
-                    <h3 className="text-sm font-extrabold text-amber-300">
-                      قطع الغيار ({spareInventory.length})
-                    </h3>
-                    {spareInventory
-                      .filter((i) =>
-                        i.name
-                          .toLowerCase()
-                          .includes(salesSearch.trim().toLowerCase())
-                      )
-                      .map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#12141a] px-3 py-2 text-xs"
-                        >
-                          <div>
-                            <p className="font-bold text-white">{item.name}</p>
-                            <p className="text-[11px] text-zinc-400">
-                              كمية: {item.quantity} • قطاعي: {item.retailPrice} •
-                              تاجر: {item.wholesalePrice}
-                            </p>
-                          </div>
-                          <div className="flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSaleItemName(item.name);
-                                setSaleAmount(String(item.retailPrice));
-                                setSaleCustomerType("retail");
-                              }}
-                              className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-bold"
-                            >
-                              قطاعي
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSaleItemName(`${item.name} (تاجر)`);
-                                setSaleAmount(String(item.wholesalePrice));
-                                setSaleCustomerType("wholesale");
-                              }}
-                              className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold text-amber-300"
-                            >
-                              تاجر
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                  </div>
-                  <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4">
-                    <h3 className="text-sm font-extrabold text-sky-300">
-                      الإكسسوارات ({accInventory.length})
-                    </h3>
-                    {accInventory
-                      .filter((i) =>
-                        i.name
-                          .toLowerCase()
-                          .includes(salesSearch.trim().toLowerCase())
-                      )
-                      .map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#12141a] px-3 py-2 text-xs"
-                        >
-                          <div>
-                            <p className="font-bold text-white">{item.name}</p>
-                            <p className="text-[11px] text-zinc-400">
-                              كمية: {item.quantity} • قطاعي: {item.retailPrice} •
-                              تاجر: {item.wholesalePrice}
-                            </p>
-                          </div>
-                          <div className="flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSaleItemName(item.name);
-                                setSaleAmount(String(item.retailPrice));
-                                setSaleCustomerType("retail");
-                              }}
-                              className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-bold"
-                            >
-                              قطاعي
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSaleItemName(`${item.name} (تاجر)`);
-                                setSaleAmount(String(item.wholesalePrice));
-                                setSaleCustomerType("wholesale");
-                              }}
-                              className="rounded-lg bg-sky-400/20 px-2.5 py-1 text-[11px] font-bold text-sky-300"
-                            >
-                              تاجر
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              </div>
-
-              <form
-                onSubmit={handleRecordSale}
-                className="grid gap-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5 sm:grid-cols-4"
-              >
-                <input
-                  value={saleItemName}
-                  onChange={(e) => setSaleItemName(e.target.value)}
-                  placeholder="اسم الصنف أو العملية"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none sm:col-span-2"
-                />
-                <input
-                  type="number"
-                  min="1"
-                  step="0.5"
-                  value={saleAmount}
-                  onChange={(e) => setSaleAmount(e.target.value)}
-                  placeholder="قيمة البيع (ج.م)"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <select
-                  value={saleStatus}
-                  onChange={(e) =>
-                    setSaleStatus(e.target.value as "confirmed" | "pending")
-                  }
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
+          <nav className="space-y-1.5 rounded-2xl border border-white/10 bg-[#12141a] p-2.5">
+            {navItems.map((item) => {
+              const active = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => { setActiveSection(item.id); setMobileMenuOpen(false); }}
+                  className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-bold transition ${active ? "bg-white text-zinc-950" : "text-zinc-300 hover:bg-white/[0.06]"}`}
                 >
-                  <option value="confirmed">مؤكدة</option>
-                  <option value="pending">مفتوحة</option>
-                </select>
-                <div className="flex items-center justify-between sm:col-span-4">
-                  <span className="text-xs text-emerald-300">{saleMsg}</span>
-                  <button
-                    type="submit"
-                    className="rounded-full bg-white px-5 py-2 text-xs font-extrabold text-zinc-950"
-                  >
-                    تسجيل البيع
-                  </button>
-                </div>
-              </form>
+                  <span>{item.label}</span>
+                  {item.badge ? <span className={`rounded-full px-2 py-0.5 text-[11px] font-black ${active ? "bg-zinc-950/15 text-zinc-950" : "bg-amber-500/20 text-amber-300"}`}>{item.badge}</span> : null}
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
 
-              <div className="space-y-2 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                {mySales.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-xs"
-                  >
-                    <div>
-                      <span className="font-mono text-emerald-300">
-                        {s.sellerCode}
-                      </span>
-                      <span className="mx-2 font-bold text-white">
-                        {s.itemName}
-                      </span>
-                      <span className="text-zinc-400">
-                        {s.amount} ج.م × {s.commissionRate}%
-                      </span>
+        <main className="min-w-0 space-y-6">
+          {activeSection === "dashboard" && (
+            <section className="space-y-6">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">المنتجات</p><p className="mt-2 text-3xl font-black text-white">{products.filter((p) => matchesBranch(p.branchId)).length}</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">تذاكر الصيانة</p><p className="mt-2 text-3xl font-black text-white">{filteredTickets.length}</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">مرتجعات بانتظار المخزن</p><p className="mt-2 text-3xl font-black text-amber-300">{pendingReturnsCount}</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">الوقت النشط (جلسة)</p><p className="mt-2 text-3xl font-black text-emerald-300">{Math.floor(activeSecondsRef.current / 60)} د</p></div>
+              </div>
+
+              {isGM && (
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-6">
+                  <h2 className="text-lg font-extrabold text-white">إعدادات التارجت والعمولات (سيلز + فنيين الصيانة)</h2>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
+                      <p className="font-black text-white">السيلز (الافتراضي)</p>
+                      <label className="block text-zinc-400">نسبة العمولة %<input type="number" value={targetRules.sales.defaultRate} onChange={(e) => setTargetRules((prev) => ({ ...prev, sales: { ...prev.sales, defaultRate: Number(e.target.value) || 0 } }))} className="mt-1 w-full rounded-lg border border-white/15 bg-[#12141a] px-3 py-2 text-white" /></label>
+                      <label className="block text-zinc-400">الحد الأدنى للتارجت (عدد عمليات)<input type="number" value={targetRules.sales.minTarget} onChange={(e) => setTargetRules((prev) => ({ ...prev, sales: { ...prev.sales, minTarget: Number(e.target.value) || 0 } }))} className="mt-1 w-full rounded-lg border border-white/15 bg-[#12141a] px-3 py-2 text-white" /></label>
                     </div>
-                    <div className="flex items-center gap-2 font-mono">
-                      <span className="font-bold text-amber-300">
-                        عمولة: {s.commissionAmount} ج.م
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          toggleSaleStatus(
-                            s.id,
-                            s.status === "confirmed" ? "pending" : "confirmed"
-                          );
-                          reloadAll();
-                        }}
-                        className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px]"
-                      >
-                        {s.status === "confirmed" ? "مؤكدة" : "مفتوحة"}
-                      </button>
+                    <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
+                      <p className="font-black text-white">فنيو الصيانة (الافتراضي)</p>
+                      <label className="block text-zinc-400">نسبة العمولة %<input type="number" value={targetRules.technicians.defaultRate} onChange={(e) => setTargetRules((prev) => ({ ...prev, technicians: { ...prev.technicians, defaultRate: Number(e.target.value) || 0 } }))} className="mt-1 w-full rounded-lg border border-white/15 bg-[#12141a] px-3 py-2 text-white" /></label>
+                      <label className="block text-zinc-400">الحد الأدنى للتارجت (أجهزة/تذاكر)<input type="number" value={targetRules.technicians.minTarget} onChange={(e) => setTargetRules((prev) => ({ ...prev, technicians: { ...prev.technicians, minTarget: Number(e.target.value) || 0 } }))} className="mt-1 w-full rounded-lg border border-white/15 bg-[#12141a] px-3 py-2 text-white" /></label>
                     </div>
                   </div>
-                ))}
+                  <div className="flex flex-wrap gap-2">
+                    <input type="text" value={overrideUserCode} onChange={(e) => setOverrideUserCode(e.target.value)} placeholder="كود استثناء (مثال: S1)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                    <select value={overrideRoleType} onChange={(e) => setOverrideRoleType(e.target.value as "sales" | "technicians")} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white"><option value="sales">سيلز</option><option value="technicians">صيانة</option></select>
+                    <input type="number" value={overrideRate} onChange={(e) => setOverrideRate(e.target.value)} placeholder="نسبة %" className="w-24 rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                    <input type="number" value={overrideTarget} onChange={(e) => setOverrideTarget(e.target.value)} placeholder="تارجت" className="w-24 rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                    <button type="button" onClick={handleApplyUserOverride} className="rounded-xl border border-white/20 px-4 py-2 text-xs font-bold text-white">تخصيص ليوزر</button>
+                    <button type="button" onClick={handleSaveTargetRules} className="rounded-xl bg-white px-5 py-2 text-xs font-black text-zinc-950">حفظ الكل</button>
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-2xl border border-white/10 bg-[#12141a] p-6">
+                <h2 className="text-lg font-extrabold text-white">تغيير الرقم السري الشخصي</h2>
+                <form onSubmit={handleChangeOwnPass} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <input type="password" value={oldPassInput} onChange={(e) => setOldPassInput(e.target.value)} placeholder="الحالي" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                  <input type="password" value={newPassInput} onChange={(e) => setNewPassInput(e.target.value)} placeholder="الجديد" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                  <button type="submit" className="rounded-xl bg-white px-5 py-2.5 text-sm font-extrabold text-zinc-950">تحديث</button>
+                </form>
+                {passMsg && <p className="mt-3 text-xs font-bold text-emerald-300">{passMsg}</p>}
               </div>
-            </div>
+            </section>
           )}
 
-          {section === "store" &&
-            (isStorekeeperOnly ||
-              perms.canManageStore ||
-              perms.canManageSettings) && (
-              <div className="space-y-8">
-                {canSheetImporter && (
-                  <section className="space-y-4 rounded-2xl border border-emerald-500/25 bg-[#12141a]/95 p-5">
-                    <h2 className="text-lg font-extrabold text-emerald-300">
-                      لوحة أمين المخزن: إرسال شيت الإكسسوارات للمنسق وشيت
-                      قطع الغيار لمشرف الصيانة
-                    </h2>
-                    <div className="grid grid-cols-1 items-center gap-3 md:grid-cols-4">
-                      <select
-                        value={sheetTarget}
-                        onChange={(e) => {
-                          setSheetTarget(
-                            e.target.value as "spare_parts" | "accessories"
-                          );
-                          setPreviewSpare([]);
-                          setPreviewAcc([]);
-                          setSheetDiffs([]);
-                        }}
-                        className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-xs font-bold outline-none"
-                      >
-                        <option value="accessories">
-                          شيت الإكسسوارات (لمسودة المنسق)
-                        </option>
-                        <option value="spare_parts">
-                          شيت قطع الغيار (لمسودة المشرف)
-                        </option>
-                      </select>
-                      <label className="flex cursor-pointer flex-col justify-center rounded-xl border border-dashed border-white/20 bg-[#0b0c10] px-4 py-2 text-xs">
-                        <span>رفع ملف CSV/Excel</span>
-                        <input
-                          type="file"
-                          accept=".csv,.tsv,.txt,.xlsx,.xls"
-                          onChange={handleSheetFileUpload}
-                          className="mt-1 text-[11px]"
-                        />
-                      </label>
-                      <input
-                        value={sheetUrl}
-                        onChange={(e) => setSheetUrl(e.target.value)}
-                        placeholder="رابط Google Sheets"
-                        className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-xs outline-none"
-                      />
-                      <div className="flex gap-2">
-                        <select
-                          value={sheetMode}
-                          onChange={(e) =>
-                            setSheetMode(e.target.value as "merge" | "replace")
-                          }
-                          className="rounded-xl border border-white/10 bg-[#0b0c10] px-2.5 py-2 text-xs outline-none"
-                        >
-                          <option value="merge">دمج</option>
-                          <option value="replace">استبدال</option>
-                        </select>
-                        <button
-                          type="button"
-                          onClick={handleFetchGoogleSheet}
-                          className="flex-1 rounded-xl bg-sky-400 px-3 py-2 text-xs font-extrabold text-zinc-950"
-                        >
-                          جلب
-                        </button>
-                      </div>
+          {activeSection === "store" && effectivePermissions.canManageStore && (
+            <section className="space-y-6">
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setStoreSubTab("products")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${storeSubTab === "products" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>المنتجات</button>
+                <button type="button" onClick={() => setStoreSubTab("categories")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${storeSubTab === "categories" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الأقسام</button>
+              </div>
+              {storeSubTab === "products" ? (
+                <div className="space-y-6">
+                  <form onSubmit={handleProductSubmit} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-2 lg:grid-cols-3">
+                    <input type="text" value={prodName} onChange={(e) => setProdName(e.target.value)} placeholder="اسم المنتج" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                    <input type="number" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} placeholder="سعر القطاعي" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                    <input type="number" value={prodWholesale} onChange={(e) => setProdWholesale(e.target.value)} placeholder="سعر الجملة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                    <select value={prodCategory} onChange={(e) => setProdCategory(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{categories.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+                    <input type="text" value={prodImage} onChange={(e) => setProdImage(e.target.value)} placeholder="رابط الصورة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                    <select value={prodBranchId} onChange={(e) => setProdBranchId(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>
+                    <div className="flex gap-2 sm:col-span-2 lg:col-span-3">
+                      <button type="submit" className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">{editingProductId !== null ? "تحديث المنتج" : "إضافة منتج"}</button>
+                      {editingProductId !== null && <button type="button" onClick={resetProductForm} className="rounded-full border border-white/15 px-5 py-2.5 text-xs text-zinc-300">إلغاء</button>}
                     </div>
-                    {sheetMsg && (
-                      <p className="text-xs font-bold text-emerald-300">
-                        {sheetMsg}
-                      </p>
-                    )}
-                    {sheetDiffs.length > 0 && (
-                      <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-                        {sheetDiffs.map((d, i) => (
-                          <div key={i}>{d}</div>
-                        ))}
-                      </div>
-                    )}
-                    {(previewSpare.length > 0 || previewAcc.length > 0) && (
-                      <button
-                        type="button"
-                        onClick={handleSendSheetDraft}
-                        className="rounded-full bg-emerald-400 px-5 py-2 text-xs font-extrabold text-zinc-950"
-                      >
-                        إرسال المسودة للمراجعة والاعتماد
-                      </button>
-                    )}
-                  </section>
-                )}
-
-                {isStorekeeperOnly && (
-                  <section className="space-y-3 rounded-2xl border border-amber-500/25 bg-[#12141a]/95 p-5">
-                    <h2 className="text-lg font-extrabold text-amber-300">
-                      مرتجعات الصيانة الواردة للمخزن
-                    </h2>
-                    {returnedCustodyList.length === 0 ? (
-                      <p className="text-xs text-zinc-400">
-                        لا توجد مرتجعات مسجلة حالياً.
-                      </p>
-                    ) : (
-                      returnedCustodyList.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-xs"
-                        >
-                          <div>
-                            <span className="font-mono font-bold text-emerald-300">
-                              {item.technicianCode}
-                            </span>
-                            {item.technicianUsername && (
-                              <span className="mx-1 text-zinc-400">
-                                ({item.technicianUsername})
-                              </span>
-                            )}
-                            <span className="mx-2 font-bold text-white">
-                              {item.partName} (×{item.quantity})
-                            </span>
-                            <span className="rounded-full bg-white/10 px-2 py-0.5 text-amber-300">
-                              {CUSTODY_STATUS_LABELS[item.status]}
-                            </span>
-                          </div>
-                          {item.returnConfirmed ? (
-                            <span className="rounded-full bg-emerald-500/20 px-3 py-1 font-bold text-emerald-300">
-                              تم الاستلام
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleConfirmCustodyReturn(item)}
-                              className="rounded-lg bg-emerald-400 px-3 py-1 font-bold text-zinc-950"
-                            >
-                              تأكيد الاستلام
-                            </button>
-                          )}
-                        </div>
-                      ))
-                    )}
-                  </section>
-                )}
-
-                {canBrandingStudio && pendingAccDrafts.length > 0 && (
-                  <section className="space-y-3 rounded-2xl border border-sky-500/30 bg-[#12141a]/95 p-5">
-                    <h2 className="text-lg font-extrabold text-sky-300">
-                      شيتات الإكسسوارات الواردة من المخزن (بانتظار اعتماد
-                      المنسق)
-                    </h2>
-                    {pendingAccDrafts.map((draft) => (
-                      <div
-                        key={draft.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs"
-                      >
+                  </form>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {products.filter((p) => matchesBranch(p.branchId)).map((p) => (
+                      <div key={p.id} className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#12141a] p-4">
                         <div>
-                          <p className="font-bold text-white">
-                            {draft.items.length} صنف • من {draft.uploadedByCode} (
-                            {draft.uploadedByName})
-                          </p>
-                          <p className="text-zinc-400">{draft.createdAt}</p>
+                          <img src={p.image || FALLBACK_IMAGE} alt={p.name} onError={(e) => { e.currentTarget.src = FALLBACK_IMAGE; }} className="h-36 w-full rounded-xl object-cover" />
+                          <p className="mt-3 text-xs text-zinc-400">{p.category}</p>
+                          <h3 className="text-base font-extrabold text-white">{p.name}</h3>
+                          <p className="mt-1 text-sm font-bold text-zinc-200">{p.price} ج.م</p>
                         </div>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleApproveDraft(draft)}
-                            className="rounded-lg bg-emerald-400 px-3.5 py-1.5 font-bold text-zinc-950"
-                          >
-                            اعتماد ونشر للمتجر
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRejectDraft(draft)}
-                            className="rounded-lg bg-rose-500 px-3.5 py-1.5 font-bold text-white"
-                          >
-                            رفض
-                          </button>
+                        <div className="mt-4 flex gap-2">
+                          <button type="button" onClick={() => handleStartEditProduct(p)} className="flex-1 rounded-full border border-white/15 py-1.5 text-xs font-bold text-white">تعديل</button>
+                          <button type="button" onClick={() => handleDeleteProduct(p)} className="rounded-full border border-rose-500/35 px-4 py-1.5 text-xs font-bold text-rose-300">حذف</button>
                         </div>
                       </div>
                     ))}
-                  </section>
-                )}
-
-                {canBrandingStudio && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      saveBrandingLayout(branding);
-                      saveSiteSettings({
-                        siteName,
-                        bgImage,
-                        fontFamily,
-                        fontSize,
-                      });
-                      recordAudit(
-                        currentUser,
-                        "تحديث تنسيق الموقع والبراندنج",
-                        siteName
-                      );
-                      setBrandingMsg("تم حفظ التنسيق وتحديث الموقع.");
-                      reloadAll();
-                    }}
-                    className="grid gap-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5 sm:grid-cols-3"
-                  >
-                    <h2 className="text-lg font-extrabold text-white sm:col-span-3">
-                      بانل منسق المتجر والبراندنج
-                    </h2>
-                    <input
-                      value={siteName}
-                      onChange={(e) => setSiteName(e.target.value)}
-                      placeholder="اسم الموقع"
-                      className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                    />
-                    <select
-                      value={branding.fontFamily}
-                      onChange={(e) =>
-                        setBranding({
-                          ...branding,
-                          fontFamily: e.target.value as BrandingFontKey,
-                        })
-                      }
-                      className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                    >
-                      <option value="cairo">Cairo (عربي)</option>
-                      <option value="tajawal">Tajawal (عربي)</option>
-                      <option value="almarai">Almarai (عربي)</option>
-                      <option value="amiri">Amiri (عربي)</option>
-                      <option value="changa">Changa (عربي)</option>
-                      <option value="poppins">Poppins (English)</option>
-                      <option value="inter">Inter (English)</option>
-                    </select>
-                    <select
-                      value={branding.categoriesPosition}
-                      onChange={(e) =>
-                        setBranding({
-                          ...branding,
-                          categoriesPosition:
-                            e.target.value as CategoryPositionKey,
-                        })
-                      }
-                      className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                    >
-                      <option value="top">الفئات: فوق</option>
-                      <option value="middle">الفئات: في النص</option>
-                      <option value="bottom">الفئات: تحت</option>
-                    </select>
-                    <input
-                      value={bgImage}
-                      onChange={(e) => setBgImage(e.target.value)}
-                      placeholder="رابط صورة الخلفية"
-                      className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none sm:col-span-2"
-                    />
-                    <label className="flex cursor-pointer flex-col justify-center rounded-xl border border-dashed border-white/20 bg-[#0b0c10] p-3 text-xs">
-                      <span>رفع خلفية محلية</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleBgFileUpload}
-                        className="mt-1 text-[11px]"
-                      />
-                    </label>
-                    <label className="space-y-1 rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
-                      <span>
-                        تعتيم الخلفية: {Math.round(branding.bgOpacity * 100)}%
-                      </span>
-                      <input
-                        type="range"
-                        min="0.05"
-                        max="0.95"
-                        step="0.05"
-                        value={branding.bgOpacity}
-                        onChange={(e) =>
-                          setBranding({
-                            ...branding,
-                            bgOpacity: Number(e.target.value),
-                          })
-                        }
-                        className="w-full"
-                      />
-                    </label>
-                    <label className="space-y-1 rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
-                      <span>تباين الخلفية: {branding.bgContrast}%</span>
-                      <input
-                        type="range"
-                        min="60"
-                        max="160"
-                        step="5"
-                        value={branding.bgContrast}
-                        onChange={(e) =>
-                          setBranding({
-                            ...branding,
-                            bgContrast: Number(e.target.value),
-                          })
-                        }
-                        className="w-full"
-                      />
-                    </label>
-                    <label className="space-y-1 rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
-                      <span>حجم الصور: {branding.productImageHeightPx}px</span>
-                      <input
-                        type="range"
-                        min="110"
-                        max="260"
-                        step="10"
-                        value={branding.productImageHeightPx}
-                        onChange={(e) =>
-                          setBranding({
-                            ...branding,
-                            productImageHeightPx: Number(e.target.value),
-                          })
-                        }
-                        className="w-full"
-                      />
-                    </label>
-                    <div className="flex items-center justify-between sm:col-span-3">
-                      <span className="text-xs text-emerald-300">
-                        {brandingMsg}
-                      </span>
-                      <button
-                        type="submit"
-                        className="rounded-full bg-white px-5 py-2 text-xs font-extrabold text-zinc-950"
-                      >
-                        تطبيق على الموقع
-                      </button>
-                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                  <form onSubmit={handleAddCategory} className="flex gap-2">
+                    <input type="text" value={newCategoryName} onChange={(e) => setNewCategoryName(e.target.value)} placeholder="اسم القسم" className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                    <button type="submit" className="rounded-xl bg-white px-5 py-2.5 text-xs font-black text-zinc-950">إضافة</button>
                   </form>
-                )}
-
-                {perms.canManageStore && !isStorekeeperOnly && (
-                  <>
-                    <section className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                      <div className="flex items-center justify-between">
-                        <h2 className="text-lg font-extrabold">الفئات</h2>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            saveProducts(DEFAULT_PRODUCTS);
-                            window.dispatchEvent(new Event("store-updated"));
-                            reloadAll();
-                          }}
-                          className="rounded-full border border-white/15 px-3 py-1 text-xs"
-                        >
-                          استعادة افتراضي
-                        </button>
-                      </div>
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          if (!newCategoryName.trim()) return;
-                          saveCategories([...categories, newCategoryName.trim()]);
-                          window.dispatchEvent(new Event("store-updated"));
-                          setNewCategoryName("");
-                          reloadAll();
-                        }}
-                        className="flex gap-2"
-                      >
-                        <input
-                          value={newCategoryName}
-                          onChange={(e) => setNewCategoryName(e.target.value)}
-                          placeholder="فئة جديدة"
-                          className="flex-1 rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2 text-sm outline-none"
-                        />
-                        <button
-                          type="submit"
-                          className="rounded-xl bg-white px-4 py-2 text-xs font-bold text-zinc-950"
-                        >
-                          إضافة
-                        </button>
-                      </form>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {categories.map((cat) => {
-                          const catStyle = branding.categoryStyles[cat] || {
-                            fontFamily: branding.fontFamily,
-                            color: "#ffffff",
-                          };
-                          return (
-                            <div
-                              key={cat}
-                              className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-xs"
-                            >
-                              {editingCategoryOld === cat ? (
-                                <div className="flex items-center gap-2">
-                                  <input
-                                    value={editingCategoryValue}
-                                    onChange={(e) =>
-                                      setEditingCategoryValue(e.target.value)
-                                    }
-                                    className="w-28 rounded border border-white/20 bg-[#12141a] px-2 py-1"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      renameCategory(cat, editingCategoryValue);
-                                      window.dispatchEvent(
-                                        new Event("store-updated")
-                                      );
-                                      setEditingCategoryOld(null);
-                                      reloadAll();
-                                    }}
-                                    className="rounded bg-emerald-400 px-2.5 py-1 font-bold text-zinc-950"
-                                  >
-                                    حفظ
-                                  </button>
-                                </div>
-                              ) : (
-                                <>
-                                  <span
-                                    style={{
-                                      fontFamily:
-                                        BRANDING_FONT_CSS[catStyle.fontFamily],
-                                      color: catStyle.color,
-                                    }}
-                                    className="font-bold"
-                                  >
-                                    {cat}
-                                  </span>
-                                  <div className="flex items-center gap-2.5">
-                                    <input
-                                      type="color"
-                                      value={catStyle.color}
-                                      onChange={(e) => {
-                                        const nextBranding: BrandingLayoutConfig =
-                                          {
-                                            ...branding,
-                                            categoryStyles: {
-                                              ...branding.categoryStyles,
-                                              [cat]: {
-                                                ...catStyle,
-                                                color: e.target.value,
-                                              },
-                                            },
-                                          };
-                                        setBranding(nextBranding);
-                                        saveBrandingLayout(nextBranding);
-                                      }}
-                                      className="h-7 w-7 shrink-0 cursor-pointer rounded border border-white/20 bg-transparent"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingCategoryOld(cat);
-                                        setEditingCategoryValue(cat);
-                                      }}
-                                      className="rounded-md bg-sky-500/15 px-2.5 py-1 font-bold text-sky-300"
-                                    >
-                                      تعديل
-                                    </button>
-                                    {categories.length > 1 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          deleteCategory(cat);
-                                          window.dispatchEvent(
-                                            new Event("store-updated")
-                                          );
-                                          reloadAll();
-                                        }}
-                                        className="rounded-md bg-rose-500/15 px-2.5 py-1 font-bold text-rose-300"
-                                      >
-                                        حذف
-                                      </button>
-                                    )}
-                                  </div>
-                                </>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </section>
-
-                    <form
-                      onSubmit={handleProductSubmit}
-                      className="grid gap-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5 sm:grid-cols-2"
-                    >
-                      <input
-                        value={prodName}
-                        onChange={(e) => setProdName(e.target.value)}
-                        placeholder="اسم المنتج"
-                        className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                      />
-                      <input
-                        type="number"
-                        value={prodPrice}
-                        onChange={(e) => setProdPrice(e.target.value)}
-                        placeholder="السعر"
-                        className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                      />
-                      <select
-                        value={prodCategory}
-                        onChange={(e) => setProdCategory(e.target.value)}
-                        className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                      >
-                        {categories.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        value={prodImage}
-                        onChange={(e) => setProdImage(e.target.value)}
-                        placeholder="رابط صورة المنتج"
-                        className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                      />
-                      <div className="flex items-center justify-between sm:col-span-2">
-                        <span className="text-xs text-emerald-300">
-                          {storeMsg}
-                        </span>
-                        <button
-                          type="submit"
-                          className="rounded-full bg-white px-5 py-2 text-xs font-extrabold text-zinc-950"
-                        >
-                          {editingProductId ? "حفظ التعديل" : "إضافة منتج"}
-                        </button>
-                      </div>
-                    </form>
-
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                      {products.map((p) => (
-                        <div
-                          key={p.id}
-                          style={{ borderRadius: `${branding.cardRadiusPx}px` }}
-                          className="overflow-hidden border border-white/10 bg-[#12141a]/95"
-                        >
-                          <img
-                            src={p.image || FALLBACK_IMAGE}
-                            alt={p.name}
-                            style={{
-                              height: `${branding.productImageHeightPx}px`,
-                              objectFit: branding.imageFit,
-                            }}
-                            className="w-full"
-                          />
-                          <div className="p-4">
-                            <span className="text-xs text-zinc-400">
-                              {p.category}
-                            </span>
-                            <h3 className="font-bold text-white">{p.name}</h3>
-                            <p className="text-sm text-emerald-300">
-                              {p.price} ج.م
-                            </p>
-                            <div className="mt-3 flex gap-2">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingProductId(p.id);
-                                  setProdName(p.name);
-                                  setProdPrice(String(p.price));
-                                  setProdCategory(p.category);
-                                  setProdImage(p.image);
-                                }}
-                                className="flex-1 rounded-full border border-white/15 py-1 text-xs"
-                              >
-                                تعديل
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  deleteProduct(p.id);
-                                  window.dispatchEvent(
-                                    new Event("store-updated")
-                                  );
-                                  reloadAll();
-                                }}
-                                className="rounded-full border border-rose-500/35 px-3 py-1 text-xs text-rose-300"
-                              >
-                                حذف
-                              </button>
-                            </div>
-                          </div>
+                  {categories.map((cat) => (
+                    <div key={cat} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3">
+                      {editingCategoryOld === cat ? (
+                        <div className="flex flex-1 gap-2">
+                          <input type="text" value={editingCategoryNew} onChange={(e) => setEditingCategoryNew(e.target.value)} className="flex-1 rounded-lg border border-white/20 bg-[#12141a] px-3 py-1.5 text-sm text-white" />
+                          <button type="button" onClick={() => handleRenameCategory(cat)} className="rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-zinc-950">حفظ</button>
                         </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-
-          {section === "tickets" && perms.canManageTickets && (
-            <div className="space-y-6">
-              {!isTechnicianOnly && pendingSpareDrafts.length > 0 && (
-                <section className="space-y-3 rounded-2xl border border-amber-500/30 bg-[#12141a]/95 p-5">
-                  <h2 className="text-lg font-extrabold text-amber-300">
-                    شيتات قطع الغيار الواردة من المخزن (بانتظار تحديث المشرف)
-                  </h2>
-                  {pendingSpareDrafts.map((draft) => (
-                    <div
-                      key={draft.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs"
-                    >
-                      <div>
-                        <p className="font-bold text-white">
-                          {draft.items.length} قطعة • من {draft.uploadedByCode} (
-                          {draft.uploadedByName})
-                        </p>
-                        <p className="text-zinc-400">{draft.createdAt}</p>
-                      </div>
+                      ) : <span className="text-sm font-bold text-white">{cat}</span>}
                       <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleApproveDraft(draft)}
-                          className="rounded-lg bg-emerald-400 px-3.5 py-1.5 font-bold text-zinc-950"
-                        >
-                          اعتماد وتحديث المخزون
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRejectDraft(draft)}
-                          className="rounded-lg bg-rose-500 px-3.5 py-1.5 font-bold text-white"
-                        >
-                          رفض
-                        </button>
+                        <button type="button" onClick={() => { setEditingCategoryOld(cat); setEditingCategoryNew(cat); }} className="rounded-lg border border-white/15 px-3 py-1 text-xs text-zinc-300">تعديل</button>
+                        <button type="button" onClick={() => handleDeleteCategory(cat)} className="rounded-lg border border-rose-500/35 px-3 py-1 text-xs text-rose-300">حذف</button>
                       </div>
                     </div>
                   ))}
-                </section>
+                </div>
               )}
+            </section>
+          )}
 
-              <section className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                <h2 className="text-lg font-extrabold text-white">
-                  {isTechnicianOnly
-                    ? "عهدة قطع الغيار المسجلة بكودك/يوزرك"
-                    : "متابعة عهدة قطع الغيار (بالكود أو اليوزر)"}
-                </h2>
-                {!isTechnicianOnly && (
-                  <form
-                    onSubmit={handleAddCustody}
-                    className="grid gap-3 sm:grid-cols-4"
-                  >
-                    <input
-                      value={custodyTechLookup}
-                      onChange={(e) => setCustodyTechLookup(e.target.value)}
-                      placeholder="كود أو يوزر الفني (EMP-006 / tech1)"
-                      className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                    />
-                    <input
-                      value={custodyPartName}
-                      onChange={(e) => setCustodyPartName(e.target.value)}
-                      placeholder="اسم القطعة المسحوبة"
-                      className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                    />
-                    <input
-                      type="number"
-                      min="1"
-                      value={custodyQty}
-                      onChange={(e) => setCustodyQty(e.target.value)}
-                      placeholder="العدد"
-                      className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                    />
-                    <input
-                      value={custodyTicketId}
-                      onChange={(e) => setCustodyTicketId(e.target.value)}
-                      placeholder="رقم التذكرة (اختياري)"
-                      className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                    />
-                    <div className="flex items-center justify-between sm:col-span-4">
-                      <span className="text-xs text-emerald-300">
-                        {custodyMsg}
-                      </span>
-                      <button
-                        type="submit"
-                        className="rounded-full bg-white px-5 py-2 text-xs font-extrabold text-zinc-950"
-                      >
-                        تسجيل عهدة
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                <div className="space-y-2">
-                  {visibleCustody.map((c) => (
-                    <div
-                      key={c.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-xs"
-                    >
-                      <div>
-                        <span className="font-mono font-bold text-emerald-300">
-                          {c.technicianCode}
-                        </span>
-                        {c.technicianUsername && (
-                          <span className="mx-1 font-mono text-sky-300">
-                            ({c.technicianUsername})
-                          </span>
-                        )}
-                        <span className="mx-2 font-bold text-white">
-                          {c.partName} (×{c.quantity})
-                        </span>
-                        <span className="text-zinc-400">
-                          • تذكرة: #{c.ticketId}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <select
-                          value={c.status}
-                          onChange={(e) =>
-                            handleCustodyStatusChange(
-                              c.id,
-                              e.target.value as CustodyStatus
-                            )
-                          }
-                          className="rounded-lg border border-white/15 bg-[#12141a] px-2.5 py-1 text-xs outline-none"
-                        >
-                          {Object.entries(CUSTODY_STATUS_LABELS).map(
-                            ([val, label]) => (
-                              <option key={val} value={val}>
-                                {label}
-                              </option>
-                            )
-                          )}
-                        </select>
-                        {!isTechnicianOnly && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteCustody(c)}
-                            className="rounded-lg border border-rose-500/40 px-2.5 py-1 text-rose-300"
-                          >
-                            حذف
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <form
-                onSubmit={handleTicketSubmit}
-                className="grid gap-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5 sm:grid-cols-2"
-              >
-                <input
-                  value={ticketId}
-                  onChange={(e) => setTicketId(e.target.value)}
-                  placeholder="كود التذكرة (REP-1024)"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <input
-                  value={device}
-                  onChange={(e) => setDevice(e.target.value)}
-                  placeholder="الجهاز"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <input
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value)}
-                  placeholder="الحالة"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <input
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="ملاحظة"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <div className="flex flex-wrap gap-1.5 sm:col-span-2">
-                  {QUICK_STATUSES.map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => setStatus(s)}
-                      className="rounded-full border border-white/10 px-3 py-1 text-xs"
-                    >
-                      {s}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center justify-between sm:col-span-2">
-                  <span className="text-xs text-emerald-300">{ticketMsg}</span>
-                  <button
-                    type="submit"
-                    className="rounded-full bg-white px-5 py-2 text-xs font-extrabold text-zinc-950"
-                  >
-                    حفظ التذكرة
-                  </button>
-                </div>
+          {activeSection === "tickets" && effectivePermissions.canManageTickets && (
+            <section className="space-y-6">
+              <form onSubmit={handleTicketSubmit} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-2 lg:grid-cols-3">
+                <input type="text" value={ticketId} onChange={(e) => setTicketId(e.target.value)} placeholder="كود التذكرة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                <input type="text" value={ticketDevice} onChange={(e) => setTicketDevice(e.target.value)} placeholder="نوع الجهاز" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                <input type="text" value={ticketColor} onChange={(e) => setTicketColor(e.target.value)} placeholder="لون الجهاز" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                <input type="text" value={ticketUsedParts} onChange={(e) => setTicketUsedParts(e.target.value)} placeholder="القطع المستخدمة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                <input type="number" value={ticketCost} onChange={(e) => setTicketCost(e.target.value)} placeholder="التكلفة (ج.م)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                <select value={ticketStatus} onChange={(e) => setTicketStatus(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}</select>
+                <input type="text" value={ticketNote} onChange={(e) => setTicketNote(e.target.value)} placeholder="ملاحظات الصيانة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white sm:col-span-2 lg:col-span-3" />
+                <button type="submit" className="w-fit rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">حفظ التذكرة</button>
               </form>
 
-              <div className="space-y-3">
-                {Object.values(tickets).map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-4"
-                  >
-                    <div>
-                      <span className="font-mono text-xs">#{t.id}</span>
-                      <span className="mx-2 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs text-emerald-300">
-                        {t.status}
-                      </span>
-                      <p className="mt-1 font-bold text-white">{t.device}</p>
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <input type="text" value={ticketSearch} onChange={(e) => setTicketSearch(e.target.value)} placeholder="بحث برقم التذكرة أو الجهاز..." className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                {filteredTickets.map((t) => (
+                  <div key={t.id} className="space-y-2.5 rounded-xl border border-white/10 bg-[#0b0c10] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="font-mono text-xs text-zinc-400">#{t.id}</p>
+                        <p className="text-sm font-extrabold text-white">{t.device}</p>
+                        <p className="text-xs text-zinc-400">{t.note}</p>
+                      </div>
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => handleEditTicket(t)} className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-white">تعديل</button>
+                        <button type="button" onClick={() => handleDeleteTicket(t.id)} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-xs text-rose-300">حذف</button>
+                      </div>
                     </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTicketId(t.id);
-                          setDevice(t.device);
-                          setStatus(t.status);
-                          setNote(t.note);
-                        }}
-                        className="rounded-full border border-white/15 px-3 py-1 text-xs"
-                      >
-                        تعديل
-                      </button>
-                      {!isTechnicianOnly && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAnyTicket(t)}
-                          className="rounded-full border border-rose-500/35 px-3 py-1 text-xs text-rose-300"
-                        >
-                          حذف
-                        </button>
+                    <QuickTicketStatusBar currentStatus={t.status} options={STATUS_OPTIONS} onSelect={(st) => handleQuickTicketStatus(t, st)} />
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <h3 className="text-base font-extrabold text-white">أذون صرف عهدة الفنيين وشريط المرتجعات</h3>
+                <form onSubmit={handleAddCustody} className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">
+                  <input type="text" value={custodyTicketId} onChange={(e) => setCustodyTicketId(e.target.value)} placeholder="رقم التذكرة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                  <input type="text" value={custodyPartName} onChange={(e) => setCustodyPartName(e.target.value)} placeholder="اسم القطعة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                  <input type="number" value={custodyQty} onChange={(e) => setCustodyQty(e.target.value)} placeholder="الكمية" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                  <input type="text" value={custodyTechCode} onChange={(e) => setCustodyTechCode(e.target.value)} placeholder="كود الفني (مثال: S1)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                  <button type="submit" className="rounded-xl bg-white px-4 py-2 text-xs font-black text-zinc-950">صرف عهدة</button>
+                </form>
+                <input type="text" value={returnReasonInput} onChange={(e) => setReturnReasonInput(e.target.value)} placeholder="سبب المرتجع (اختياري عند تغيير الحالة)" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                {custodyList.filter((c) => matchesBranch(c.branchId)).map((c) => (
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
+                    <div>
+                      <p className="font-bold text-white">#{c.ticketId} — {c.partName} × {c.quantity}</p>
+                      <p className="text-zinc-400">{c.technicianName} ({c.technicianCode}) • {CUSTODY_STATUS_LABELS[c.status]}</p>
+                    </div>
+                    <select value={c.status} onChange={(e) => handleUpdateCustodyStatus(c.id, e.target.value as CustodyStatus)} className="rounded-lg border border-white/15 bg-[#12141a] px-2.5 py-1.5 text-white">
+                      {(Object.keys(CUSTODY_STATUS_LABELS) as CustodyStatus[]).map((st) => <option key={st} value={st}>{CUSTODY_STATUS_LABELS[st]}</option>)}
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {activeSection === "warehouse" && (effectivePermissions.canManageWarehouse || isGM) && (
+            <section className="space-y-6">
+              {/* Consolidated Returns Box for Warehouse Keeper */}
+              <div className="space-y-3 rounded-2xl border border-amber-500/35 bg-[#12141a] p-5">
+                <h2 className="text-base font-extrabold text-amber-300">إشعارات مرتجعات المخزن (السيلز + الصيانة)</h2>
+                {pendingCustodyReturns.map((c) => (
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
+                    <span className="text-white">مرتجع صيانة #{c.ticketId}: {c.partName} × {c.quantity} ({CUSTODY_STATUS_LABELS[c.status]})</span>
+                    <button type="button" onClick={() => handleConfirmCustodyReturn(c.id)} className="rounded-lg bg-emerald-400 px-3 py-1.5 font-black text-zinc-950">تأكيد الاستلام</button>
+                  </div>
+                ))}
+                {pendingSalesReturns.map((r) => (
+                  <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
+                    <span className="text-white">مرتجع سيلز (فاتورة #{r.invoiceNo}): {r.itemName} × {r.quantity} — {r.reason}</span>
+                    <button type="button" onClick={() => handleConfirmSalesReturn(r.id)} className="rounded-lg bg-emerald-400 px-3 py-1.5 font-black text-zinc-950">تأكيد الاستلام</button>
+                  </div>
+                ))}
+                {pendingReturnsCount === 0 && <p className="text-xs text-zinc-400">لا توجد مرتجعات معلقة.</p>}
+              </div>
+
+              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <h2 className="text-lg font-extrabold text-white">رفع شيتات كمسودات</h2>
+                <div className="flex flex-wrap gap-2">
+                  <select value={sheetTarget} onChange={(e) => setSheetTarget(e.target.value as "spare_parts" | "accessories" | "tools")} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">
+                    <option value="accessories">إكسسوارات</option>
+                    <option value="spare_parts">قطع غيار</option>
+                    <option value="tools">أدوات وعدد (مخزن فقط)</option>
+                  </select>
+                  <select value={sheetMode} onChange={(e) => setSheetMode(e.target.value as "merge" | "replace")} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">
+                    <option value="merge">دمج</option>
+                    <option value="replace">استبدال</option>
+                  </select>
+                </div>
+                <div className="flex gap-2">
+                  <input type="text" value={sheetUrl} onChange={(e) => setSheetUrl(e.target.value)} placeholder="رابط Google Sheets CSV" className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                  <button type="button" disabled={sheetLoading} onClick={handleFetchGoogleSheetCsv} className="rounded-xl bg-white px-4 py-2.5 text-xs font-black text-zinc-950">{sheetLoading ? "..." : "جلب"}</button>
+                </div>
+                <textarea rows={4} value={sheetCsvText} onChange={(e) => setSheetCsvText(e.target.value)} placeholder="الاسم,السعر,سعر الجملة,الكمية,القسم" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] p-3 text-xs text-white" />
+                <button type="button" onClick={() => submitSheetToApproval(sheetCsvText)} className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">حفظ كمسودة</button>
+              </div>
+
+              {pendingDrafts.length > 0 && (
+                <div className="space-y-3 rounded-2xl border border-amber-500/30 bg-[#12141a] p-5">
+                  <h3 className="text-base font-extrabold text-amber-300">مسودات بانتظار الاعتماد ({pendingDrafts.length})</h3>
+                  {pendingDrafts.map((d) => (
+                    <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
+                      <span className="font-bold text-white">{d.items.length} صنف • {d.uploadedByName} ({d.createdAt})</span>
+                      {isGM && (
+                        <div className="flex gap-2">
+                          <button type="button" onClick={() => handleApproveDraft(d)} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">اعتماد</button>
+                          <button type="button" onClick={() => handleRejectDraft(d.id)} className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300">رفض</button>
+                        </div>
                       )}
                     </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {section === "instructions" && isSuperAdmin && (
-            <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-              <div className="flex flex-wrap gap-2">
-                <select
-                  value={insStaffFilter}
-                  onChange={(e) => setInsStaffFilter(e.target.value)}
-                  className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs outline-none"
-                >
-                  <option value="ALL">كل الموظفين</option>
-                  {staffList.map((u) => (
-                    <option key={u.id} value={u.employeeCode}>
-                      {u.employeeCode} — {u.name}
-                    </option>
                   ))}
-                </select>
-                <select
-                  value={insTypeFilter}
-                  onChange={(e) =>
-                    setInsTypeFilter(
-                      e.target.value as
-                        | "all"
-                        | "delete"
-                        | "edit"
-                        | "create"
-                        | "other"
-                    )
-                  }
-                  className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs outline-none"
-                >
-                  <option value="all">كل التحركات</option>
-                  <option value="create">إضافة</option>
-                  <option value="edit">تعديل</option>
-                  <option value="delete">حذف/رفض</option>
-                </select>
-                <input
-                  value={insSearch}
-                  onChange={(e) => setInsSearch(e.target.value)}
-                  placeholder="بحث..."
-                  className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs outline-none"
-                />
-              </div>
-              <div className="space-y-2">
-                {filteredInstructions.map((log) => (
-                  <div
-                    key={log.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-xs"
-                  >
-                    <div>
-                      <span className="font-mono font-bold text-emerald-300">
-                        {log.employeeCode}
-                      </span>
-                      <span className="mx-2 font-bold text-white">
-                        {log.staffName}
-                      </span>
-                      <span className="text-zinc-200">{log.action}</span>
-                    </div>
-                    <span className="font-mono text-zinc-400">
-                      {log.createdAt}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+                </div>
+              )}
 
-          {section === "leaves" && (
-            <div className="space-y-6">
-              {!isSuperAdmin ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const res = submitLeaveRequest(
-                      currentUser,
-                      leaveType,
-                      leaveFrom,
-                      leaveTo,
-                      leaveReason
-                    );
-                    setLeaveMsg(res.message);
-                    if (res.ok) {
-                      setLeaveFrom("");
-                      setLeaveTo("");
-                      setLeaveReason("");
-                      reloadAll();
-                    }
-                  }}
-                  className="grid gap-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5 sm:grid-cols-3"
-                >
-                  <select
-                    value={leaveType}
-                    onChange={(e) => setLeaveType(e.target.value as LeaveType)}
-                    className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                  >
-                    {LEAVE_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="date"
-                    value={leaveFrom}
-                    onChange={(e) => setLeaveFrom(e.target.value)}
-                    className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                  />
-                  <input
-                    type="date"
-                    value={leaveTo}
-                    onChange={(e) => setLeaveTo(e.target.value)}
-                    className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                  />
-                  <textarea
-                    rows={2}
-                    value={leaveReason}
-                    onChange={(e) => setLeaveReason(e.target.value)}
-                    placeholder="سبب الإجازة..."
-                    className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none sm:col-span-3"
-                  />
-                  <div className="flex items-center justify-between sm:col-span-3">
-                    <span className="text-xs text-emerald-300">{leaveMsg}</span>
-                    <button
-                      type="submit"
-                      className="rounded-full bg-white px-5 py-2 text-xs font-extrabold text-zinc-950"
-                    >
-                      إرسال الطلب
-                    </button>
+              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <h3 className="text-base font-extrabold text-white">التحويلات المخزنية</h3>
+                <form onSubmit={handleAddTransfer} className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+                  <select value={trFromBranch} onChange={(e) => setTrFromBranch(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">{branches.filter((b) => b.id !== "ALL").map((b) => <option key={b.id} value={b.id}>من: {b.name}</option>)}</select>
+                  <select value={trToBranch} onChange={(e) => setTrToBranch(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">{branches.filter((b) => b.id !== "ALL").map((b) => <option key={b.id} value={b.id}>إلى: {b.name}</option>)}</select>
+                  <input type="text" value={trItemName} onChange={(e) => setTrItemName(e.target.value)} placeholder="اسم الصنف" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                  <div className="flex gap-2">
+                    <input type="number" value={trQty} onChange={(e) => setTrQty(e.target.value)} className="w-20 rounded-xl border border-white/15 bg-[#0b0c10] px-2 py-2 text-xs text-white" />
+                    <button type="submit" className="flex-1 rounded-xl bg-white px-3 py-2 text-xs font-black text-zinc-950">طلب</button>
                   </div>
                 </form>
-              ) : null}
-
-              <div className="space-y-3">
-                {visibleLeaves.map((lv) => (
-                  <div
-                    key={lv.id}
-                    className="space-y-2 rounded-2xl border border-white/10 bg-[#12141a]/95 p-4 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-mono font-bold text-emerald-300">
-                          {lv.employeeCode}
-                        </span>
-                        {lv.staffUsername && (
-                          <span className="mx-1 font-mono text-sky-300">
-                            ({lv.staffUsername})
-                          </span>
-                        )}
-                        <span className="mx-2 font-bold text-white">
-                          {lv.staffName}
-                        </span>
-                        <span className="text-zinc-300">
-                          {lv.leaveType} ({lv.fromDate} → {lv.toDate})
-                        </span>
-                      </div>
-                      <span
-                        className={`rounded-full px-3 py-0.5 font-bold ${
-                          lv.status === "approved"
-                            ? "bg-emerald-500/20 text-emerald-300"
-                            : lv.status === "rejected"
-                              ? "bg-rose-500/20 text-rose-300"
-                              : "bg-amber-500/20 text-amber-300"
-                        }`}
-                      >
-                        {lv.status === "approved"
-                          ? "مقبولة"
-                          : lv.status === "rejected"
-                            ? "مرفوضة"
-                            : "قيد المراجعة"}
-                      </span>
+                {transfers.map((tr) => (
+                  <div key={tr.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
+                    <span>{tr.itemName} × {tr.quantity} ({branchNameMap[tr.fromBranchId] || tr.fromBranchId} ← {branchNameMap[tr.toBranchId] || tr.toBranchId})</span>
+                    <div className="flex gap-2">
+                      {tr.status === "requested" && <button type="button" onClick={() => handleTransferStatus(tr.id, "dispatched")} className="rounded-lg bg-sky-500/20 px-2.5 py-1 text-sky-300">شحن</button>}
+                      {tr.status === "dispatched" && <button type="button" onClick={() => handleTransferStatus(tr.id, "received")} className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-emerald-300">استلام</button>}
                     </div>
-                    <p className="text-zinc-300">{lv.reason}</p>
-                    <p className="text-[11px] text-zinc-400">
-                      إرسال: {lv.createdAt}
-                      {lv.reviewedBy ? ` • المراجع: ${lv.reviewedBy}` : ""}
-                      {lv.reviewedAt ? ` (${lv.reviewedAt})` : ""}
-                      {lv.reviewNote ? ` — ${lv.reviewNote}` : ""}
-                    </p>
-                    {!isSuperAdmin ? (
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingLeaveId(lv.id);
-                            setEditLeaveType(lv.leaveType);
-                            setEditLeaveFrom(lv.fromDate);
-                            setEditLeaveTo(lv.toDate);
-                            setEditLeaveReason(lv.reason);
-                          }}
-                          className="rounded-lg border border-sky-500/40 px-3 py-1 text-sky-300"
-                        >
-                          تعديل
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            cancelLeaveRequest(lv.id, currentUser);
-                            reloadAll();
-                          }}
-                          className="rounded-lg border border-rose-500/40 px-3 py-1 text-rose-300"
-                        >
-                          إلغاء
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap gap-2">
-                        <input
-                          value={leaveReviewNotes[lv.id] || ""}
-                          onChange={(e) =>
-                            setLeaveReviewNotes({
-                              ...leaveReviewNotes,
-                              [lv.id]: e.target.value,
-                            })
-                          }
-                          placeholder="ملاحظة..."
-                          className="flex-1 rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1 text-white outline-none"
-                        />
-                        {lv.status !== "approved" && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              reviewLeaveRequest(
-                                lv.id,
-                                "approved",
-                                currentUser,
-                                leaveReviewNotes[lv.id] || ""
-                              );
-                              reloadAll();
-                            }}
-                            className="rounded-lg bg-emerald-400 px-3 py-1 font-bold text-zinc-950"
-                          >
-                            موافقة
-                          </button>
-                        )}
-                        {lv.status !== "rejected" && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              reviewLeaveRequest(
-                                lv.id,
-                                "rejected",
-                                currentUser,
-                                leaveReviewNotes[lv.id] || ""
-                              );
-                              reloadAll();
-                            }}
-                            className="rounded-lg bg-rose-500 px-3 py-1 font-bold text-white"
-                          >
-                            رفض
-                          </button>
-                        )}
-                        {lv.status !== "pending" && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              returnLeaveToPending(
-                                lv.id,
-                                currentUser,
-                                leaveReviewNotes[lv.id] || ""
-                              );
-                              reloadAll();
-                            }}
-                            className="rounded-lg border border-amber-400/50 bg-amber-400/15 px-3 py-1 font-bold text-amber-300"
-                          >
-                            إرجاع للمراجعة
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    {editingLeaveId === lv.id && !isSuperAdmin && (
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            updateLeaveRequest(lv.id, currentUser, {
-                              leaveType: editLeaveType,
-                              fromDate: editLeaveFrom,
-                              toDate: editLeaveTo,
-                              reason: editLeaveReason,
-                            });
-                            setEditingLeaveId(null);
-                            reloadAll();
-                          }}
-                          className="rounded-lg bg-white px-3 py-1 font-bold text-zinc-950"
-                        >
-                          حفظ
-                        </button>
-                      </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {activeSection === "sales" && effectivePermissions.canManageSales && (
+            <section className="space-y-6">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">مبيعات الشهر</p><p className="mt-2 text-2xl font-black text-white">{totalMonthSalesAmount} ج.م</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">العمولات المؤكدة (بعد التارجت)</p><p className="mt-2 text-2xl font-black text-emerald-300">{totalMonthCommissions} ج.م</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><label className="text-xs text-zinc-400">الشهر</label><input type="month" value={selectedMonthKey} onChange={(e) => setSelectedMonthKey(e.target.value)} className="mt-2 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-sm text-white" /></div>
+              </div>
+
+              {/* Read-only stock lookup for Sales */}
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <h3 className="text-sm font-extrabold text-white">بحث في المتاح (للقراءة فقط)</h3>
+                <input type="text" value={salesStockSearch} onChange={(e) => setSalesStockSearch(e.target.value)} placeholder="ابحث عن قطعة غيار أو كابل أو إكسسوار..." className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2 text-xs text-white" />
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {salesReadOnlyStock.slice(0, 9).map((it) => (
+                    <div key={it.id} className="rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
+                      <p className="font-bold text-white">{it.name}</p>
+                      <p className="text-zinc-400">{it.category} • متاح: {it.quantity} • {it.price} ج.م</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Confirm sale with invoice number (no "open" status) */}
+              <form onSubmit={handleAddSale} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-5">
+                <input type="text" value={saleItemName} onChange={(e) => setSaleItemName(e.target.value)} placeholder="اسم الصنف" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
+                <input type="text" value={saleInvoiceNo} onChange={(e) => setSaleInvoiceNo(e.target.value)} placeholder="رقم الفاتورة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
+                <input type="number" value={saleAmount} onChange={(e) => setSaleAmount(e.target.value)} placeholder="القيمة (ج.م)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
+                <select value={saleCustomerType} onChange={(e) => setSaleCustomerType(e.target.value as "retail" | "wholesale")} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white"><option value="retail">قطاعي</option><option value="wholesale">جملة</option></select>
+                <button type="submit" className="rounded-xl bg-white px-4 py-2.5 text-xs font-black text-zinc-950">تأكيد بيع</button>
+              </form>
+
+              {/* Register sales return */}
+              <form onSubmit={handleAddSalesReturn} className="grid grid-cols-1 gap-2.5 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-5">
+                <input type="text" value={retInvoiceInput} onChange={(e) => setRetInvoiceInput(e.target.value)} placeholder="رقم فاتورة المرتجع" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                <input type="text" value={retItemInput} onChange={(e) => setRetItemInput(e.target.value)} placeholder="الصنف المرتجع" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                <input type="number" value={retQtyInput} onChange={(e) => setRetQtyInput(e.target.value)} placeholder="الكمية" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                <input type="text" value={retReasonInput} onChange={(e) => setRetReasonInput(e.target.value)} placeholder="سبب المرتجع" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                <button type="submit" className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-xs font-black text-amber-200">إرسال مرتجع للمخزن</button>
+              </form>
+
+              <div className="space-y-2 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                {monthSales.map((s) => (
+                  <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3.5 text-xs">
+                    <div>
+                      <p className="font-bold text-white">{s.itemName} — {s.amount} ج.م</p>
+                      <p className="text-zinc-400">{s.sellerName} ({s.sellerCode})</p>
+                    </div>
+                    {isGM && (
+                      <button type="button" onClick={() => { toggleSaleStatus(s.id, s.status === "confirmed" ? "pending" : "confirmed"); reloadAllData(); }} className="rounded-full border border-white/15 px-3 py-1 text-zinc-200">
+                        {s.status === "confirmed" ? "مؤكدة" : "معلقة"}
+                      </button>
                     )}
                   </div>
                 ))}
               </div>
-            </div>
+            </section>
           )}
 
-          {section === "resets" && isSuperAdmin && (
-            <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-              {resetMsg && (
-                <p className="text-xs text-emerald-300">{resetMsg}</p>
+          {activeSection === "settings" && (effectivePermissions.canManageSettings || effectivePermissions.canManageBranch) && (
+            <section className="space-y-6">
+              <div className="flex flex-wrap gap-2">
+                {effectivePermissions.canManageSettings && (
+                  <>
+                    <button type="button" onClick={() => setSettingsSubTab("design")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "design" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>استوديو المنسق (متجر / صيانة)</button>
+                    <button type="button" onClick={() => setSettingsSubTab("branding")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "branding" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الخلفية والأبعاد</button>
+                  </>
+                )}
+                {isGM && <button type="button" onClick={() => setSettingsSubTab("branches")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "branches" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الفروع</button>}
+              </div>
+
+              {settingsSubTab === "design" && effectivePermissions.canManageSettings && (
+                <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1.05fr_0.95fr]">
+                  <form onSubmit={handleSaveSettings} className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <input type="text" value={settings.siteName} onChange={(e) => setSettings({ ...settings, siteName: e.target.value })} placeholder="اسم الموقع" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-sm text-white" />
+                      <label className="flex items-center gap-2 rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs font-bold">
+                        <input type="checkbox" checked={draftDesignExt.useLogoInsteadOfName} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, useLogoInsteadOfName: e.target.checked })} />
+                        <span>لوجو مكان الاسم</span>
+                      </label>
+                      <input type="text" value={draftDesignExt.logoUrl} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, logoUrl: e.target.value })} placeholder="رابط اللوجو" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                      <label className="cursor-pointer rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs font-bold text-white">
+                        <span>رفع لوجو</span>
+                        <input type="file" accept="image/*" onChange={handleUploadLogoFile} className="hidden" />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <label className="text-xs text-zinc-300">لون الاسم<input type="color" value={draftDesignExt.siteNameColor} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, siteNameColor: e.target.value })} className="mt-1 h-9 w-full rounded bg-transparent" /></label>
+                      <label className="text-xs text-zinc-300">الأيقونات<input type="color" value={draftDesignExt.iconAccentColor} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, iconAccentColor: e.target.value })} className="mt-1 h-9 w-full rounded bg-transparent" /></label>
+                      <label className="text-xs text-zinc-300">لون السلة<input type="color" value={draftDesignExt.cartBgColor} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, cartBgColor: e.target.value })} className="mt-1 h-9 w-full rounded bg-transparent" /></label>
+                      <label className="text-xs text-zinc-300">شريط التنبيه<input type="color" value={draftDesignExt.announcementStripColor} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, announcementStripColor: e.target.value })} className="mt-1 h-9 w-full rounded bg-transparent" /></label>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <label className="text-xs text-zinc-300">تباين الخلفية ({draftDesignExt.bgContrast}%)<input type="range" min={50} max={160} value={draftDesignExt.bgContrast} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, bgContrast: Number(e.target.value) })} className="w-full" /></label>
+                      <label className="text-xs text-zinc-300">تعتيم الخلفية ({draftDesignExt.bgDimness}%)<input type="range" min={10} max={95} value={draftDesignExt.bgDimness} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, bgDimness: Number(e.target.value) })} className="w-full" /></label>
+                      <label className="text-xs text-zinc-300">بلور الخلفية ({draftDesignExt.bgBlurPx}px)<input type="range" min={0} max={16} value={draftDesignExt.bgBlurPx} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, bgBlurPx: Number(e.target.value) })} className="w-full" /></label>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <select value={draftDesignExt.siteNameFont} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, siteNameFont: e.target.value })} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">
+                        <option value="Cairo">Cairo</option>
+                        {Object.keys(BRANDING_FONT_CSS).map((k) => <option key={k} value={k}>{k}</option>)}
+                        {draftDesignExt.customFonts.map((f) => <option key={f.id} value={f.name}>{f.name}</option>)}
+                      </select>
+                      <select value={draftDesignExt.trackingLayout} onChange={(e) => setDraftDesignExt({ ...draftDesignExt, trackingLayout: e.target.value as ExtendedDesignSettings["trackingLayout"] })} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">
+                        <option value="timeline">الصيانة: خط زمني</option>
+                        <option value="card">الصيانة: بطاقة</option>
+                        <option value="split">الصيانة: عمودان</option>
+                      </select>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <input type="text" value={fontNameInput} onChange={(e) => setFontNameInput(e.target.value)} placeholder="اسم الخط" className="rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs text-white" />
+                      <input type="text" value={fontUrlInput} onChange={(e) => setFontUrlInput(e.target.value)} placeholder="رابط خط أونلاين" className="flex-1 rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs text-white" />
+                      <button type="button" onClick={handleAddOnlineFont} className="rounded-lg bg-white px-3 py-1.5 text-xs font-black text-zinc-950">إضافة</button>
+                      <label className="cursor-pointer rounded-lg border border-white/20 px-3 py-1.5 text-xs font-bold text-white">رفع ملف خط<input type="file" accept=".ttf,.otf,.woff,.woff2" onChange={handleUploadLocalFont} className="hidden" /></label>
+                    </div>
+
+                    <button type="submit" className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">تأكيد التطبيق</button>
+                  </form>
+
+                  <LiveDesignPreview
+                    siteName={settings.siteName}
+                    designExt={draftDesignExt}
+                    cardRadiusPx={branding.cardRadiusPx}
+                    productImageHeightPx={branding.productImageHeightPx}
+                    sampleProducts={products}
+                    sampleTicket={sampleTicket}
+                    onConfirmApply={applyDesignDraft}
+                    hasUnappliedChanges={hasUnappliedDesignChanges}
+                  />
+                </div>
               )}
-              {resetRequests.map((req) => (
-                <div
-                  key={req.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs"
-                >
-                  <span>
-                    {req.employeeCode} ({req.username}) — {req.status}
-                  </span>
-                  {req.status === "pending" && (
-                    <div className="flex gap-2">
-                      <input
-                        type="password"
-                        value={resetPasswords[req.id] || ""}
-                        onChange={(e) =>
-                          setResetPasswords({
-                            ...resetPasswords,
-                            [req.id]: e.target.value,
-                          })
-                        }
-                        placeholder="باسورد جديد"
-                        className="rounded-lg border border-white/15 bg-[#12141a] px-2 py-1"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (
-                            resolvePasswordReset(
-                              req.id,
-                              resetPasswords[req.id] || "",
-                              currentUser
-                            )
-                          ) {
-                            setResetMsg("تم التحديث.");
-                            reloadAll();
-                          }
-                        }}
-                        className="rounded-lg bg-emerald-400 px-3 py-1 font-bold text-zinc-950"
-                      >
-                        قبول
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          rejectPasswordReset(
-                            req.id,
-                            currentUser,
-                            resetNotes[req.id] || ""
-                          );
-                          reloadAll();
-                        }}
-                        className="rounded-lg bg-rose-500 px-3 py-1 font-bold text-white"
-                      >
-                        رفض
-                      </button>
+
+              {settingsSubTab === "branding" && effectivePermissions.canManageSettings && (
+                <form onSubmit={handleSaveSettings} className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <input type="text" value={settings.bgImage} onChange={(e) => setSettings({ ...settings, bgImage: e.target.value })} placeholder="رابط صورة الخلفية" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                    <select value={branding.categoriesPosition} onChange={(e) => setBranding({ ...branding, categoriesPosition: e.target.value as BrandingLayoutConfig["categoriesPosition"] })} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">
+                      <option value="top">الأقسام علوية</option>
+                      <option value="middle">الأقسام في المنتصف</option>
+                      <option value="bottom">الأقسام في الأسفل</option>
+                    </select>
+                  </div>
+                  {categories.length > 0 && (
+                    <div className="flex items-center gap-3">
+                      <select value={selectedStyleCategory} onChange={(e) => setSelectedStyleCategory(e.target.value)} className="rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs text-white">{categories.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+                      <input type="color" value={branding.categoryStyles?.[selectedStyleCategory]?.color || "#e4e4e7"} onChange={(e) => setBranding({ ...branding, categoryStyles: { ...branding.categoryStyles, [selectedStyleCategory]: { fontFamily: branding.categoryStyles?.[selectedStyleCategory]?.fontFamily || branding.fontFamily, color: e.target.value } } })} className="h-8 w-12 bg-transparent" />
                     </div>
                   )}
-                </div>
-              ))}
-            </div>
-          )}
+                  <button type="submit" className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">حفظ</button>
+                </form>
+              )}
 
-          {section === "staff" && perms.canManageUsers && (
-            <div className="space-y-6">
-              <form
-                onSubmit={handleAddStaff}
-                className="grid gap-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5 sm:grid-cols-3"
-              >
-                <input
-                  value={empCode}
-                  onChange={(e) => setEmpCode(e.target.value)}
-                  placeholder="EMP-010"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <input
-                  value={empName}
-                  onChange={(e) => setEmpName(e.target.value)}
-                  placeholder="الاسم"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <input
-                  value={empTitle}
-                  onChange={(e) => setEmpTitle(e.target.value)}
-                  placeholder="المسمى"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <input
-                  value={empUsername}
-                  onChange={(e) => setEmpUsername(e.target.value)}
-                  placeholder="اليوزر"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <input
-                  type="password"
-                  value={empPassword}
-                  onChange={(e) => setEmpPassword(e.target.value)}
-                  placeholder="الباسورد"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <select
-                  value={empRoleKey}
-                  onChange={(e) => {
-                    const r = e.target.value as ExtendedRoleKey;
-                    setEmpRoleKey(r);
-                    setEmpPerms(
-                      buildPermissionsForExtendedRole(
-                        r,
-                        getPermissionsForRole(mapExtendedRoleToBase(r), empPerms)
-                      )
-                    );
-                  }}
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                >
-                  <option value="super_admin">مدير عام</option>
-                  <option value="sales">سيلز وعمولات</option>
-                  <option value="store_admin">منسق متجر وبراندنج</option>
-                  <option value="storekeeper">أمين مخزن</option>
-                  <option value="tickets_admin">مشرف صيانة</option>
-                  <option value="technician">فني صيانة</option>
-                  <option value="custom">مخصص</option>
-                </select>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={empCommission}
-                  onChange={(e) => setEmpCommission(e.target.value)}
-                  placeholder="نسبة العمولة %"
-                  className="rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none sm:col-span-3"
-                />
-                <div className="flex items-center justify-between sm:col-span-3">
-                  <span className="text-xs text-emerald-300">{staffMsg}</span>
-                  <button
-                    type="submit"
-                    className="rounded-full bg-white px-5 py-2 text-xs font-extrabold text-zinc-950"
-                  >
-                    إضافة الموظف
-                  </button>
-                </div>
-              </form>
-
-              <div className="grid gap-3 md:grid-cols-2">
-                {staffList.map((u) => {
-                  const roleKey = resolveRoleKeyForUser(u, staffMetaMap);
-                  return (
-                    <div
-                      key={u.id}
-                      className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-4"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <span className="font-mono text-xs text-emerald-300">
-                            {u.employeeCode}
-                          </span>
-                          <span className="mr-2 rounded-full bg-white/10 px-2.5 py-0.5 text-[11px]">
-                            {getStaffDisplayRole(u, staffMetaMap)}
-                          </span>
-                          <h3 className="mt-1 font-bold text-white">{u.name}</h3>
-                          <p className="text-xs text-sky-300">
-                            حركات: {statsByStaff[u.employeeCode] || 0} • عمل:{" "}
-                            {formatDuration(hoursByStaff[u.employeeCode] || 0)}
-                          </p>
-                        </div>
-                        {u.id !== currentUser.id && (
-                          <div className="flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                saveStaffUsers(
-                                  staffList.map((item) =>
-                                    item.id === u.id
-                                      ? { ...item, active: !item.active }
-                                      : item
-                                  )
-                                );
-                                reloadAll();
-                              }}
-                              className="rounded-full border border-amber-500/40 px-3 py-1 text-xs text-amber-300"
-                            >
-                              {u.active ? "إيقاف" : "تفعيل"}
-                            </button>
-                            {isSuperAdmin && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  deleteStaffUser(u.id, currentUser);
-                                  reloadAll();
-                                }}
-                                className="rounded-full border border-rose-500/40 px-3 py-1 text-xs text-rose-300"
-                              >
-                                حذف
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] px-3 py-2 text-xs">
-                        <span>عمولة %:</span>
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            value={commissionDrafts[u.employeeCode] ?? "0"}
-                            onChange={(e) =>
-                              setCommissionDrafts({
-                                ...commissionDrafts,
-                                [u.employeeCode]: e.target.value,
-                              })
-                            }
-                            className="w-20 rounded-lg border border-white/15 bg-[#12141a] px-2 py-1 text-center font-mono"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              saveStaffMeta(u.employeeCode, {
-                                roleKey,
-                                commissionRate: Number(
-                                  commissionDrafts[u.employeeCode] || 0
-                                ),
-                              });
-                              reloadAll();
-                            }}
-                            className="rounded-lg bg-amber-400 px-3 py-1 font-bold text-zinc-950"
-                          >
-                            حفظ
-                          </button>
-                        </div>
-                      </div>
+              {settingsSubTab === "branches" && isGM && (
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                  <form onSubmit={handleAddBranch} className="flex flex-wrap gap-2">
+                    <input type="text" value={newBranchName} onChange={(e) => setNewBranchName(e.target.value)} placeholder="اسم الفرع" className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                    <input type="text" value={newBranchLocation} onChange={(e) => setNewBranchLocation(e.target.value)} placeholder="العنوان" className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                    <button type="submit" className="rounded-xl bg-white px-5 py-2.5 text-xs font-black text-zinc-950">إضافة فرع</button>
+                  </form>
+                  {branches.map((b) => (
+                    <div key={b.id} className="flex items-center justify-between rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-sm">
+                      <div><p className="font-bold text-white">{b.name}</p><p className="text-xs text-zinc-400">{b.id} • {b.location}</p></div>
+                      {!b.isMain && <button type="button" onClick={() => handleDeleteBranch(b.id)} className="rounded-lg border border-rose-500/35 px-3 py-1 text-xs text-rose-300">حذف</button>}
                     </div>
-                  );
-                })}
-              </div>
-            </div>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
 
-          {section === "changes" && isSuperAdmin && (
-            <section className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!newAdminNote.trim()) return;
-                  addAdminChangeNote(currentUser, newAdminNote, "manual");
-                  setNewAdminNote("");
-                  reloadAll();
-                }}
-                className="space-y-2"
-              >
-                <textarea
-                  rows={2}
-                  value={newAdminNote}
-                  onChange={(e) => setNewAdminNote(e.target.value)}
-                  placeholder="تعديل إداري..."
-                  className="w-full rounded-xl border border-white/10 bg-[#0b0c10] px-3.5 py-2.5 text-sm outline-none"
-                />
-                <button
-                  type="submit"
-                  className="rounded-full bg-white px-5 py-2 text-xs font-extrabold text-zinc-950"
-                >
-                  تسجيل
-                </button>
+          {activeSection === "users" && effectivePermissions.canManageUsers && (
+            <section className="space-y-6">
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => setUsersSubTab("employees")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${usersSubTab === "employees" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الموظفون</button>
+                <button type="button" onClick={() => setUsersSubTab("resets")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${usersSubTab === "resets" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>طلبات الاسترجاع</button>
+                <button type="button" onClick={() => setUsersSubTab("sessions")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${usersSubTab === "sessions" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>سجل الدخول والخروج</button>
+              </div>
+
+              {usersSubTab === "employees" && (
+                <div className="space-y-6">
+                  {isGM && (
+                    <form onSubmit={handleSaveStaffUser} className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <input type="text" value={empCode} onChange={(e) => setEmpCode(e.target.value)} placeholder="الكود (مثال: S1 أو A1)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                        <input type="text" value={empName} onChange={(e) => setEmpName(e.target.value)} placeholder="الاسم" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                        <input type="text" value={empUsername} onChange={(e) => setEmpUsername(e.target.value)} placeholder="اسم المستخدم" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                        <input type="text" value={empPassword} onChange={(e) => setEmpPassword(e.target.value)} placeholder="الباسورد الافتراضي (123)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                        <select value={empRole} onChange={(e) => { const r = e.target.value as ExtendedRoleKey; setEmpRole(r); setEmpPerms(buildPermissionsForExtendedRole(r, getPermissionsForRole(r), empSecondaryRoles)); }} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{ALL_EXTENDED_ROLES.map((r) => <option key={r} value={r}>{EXTENDED_ROLE_LABELS[r]}</option>)}</select>
+                        <select value={empBranchId} onChange={(e) => setEmpBranchId(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-300">
+                        <label className="flex items-center gap-2"><input type="checkbox" checked={empActive} onChange={(e) => setEmpActive(e.target.checked)} /><span>نشط</span></label>
+                        <label className="flex items-center gap-2"><input type="checkbox" checked={purgeSessionsOnDelete} onChange={(e) => setPurgeSessionsOnDelete(e.target.checked)} /><span>حذف جلساته عند الحذف</span></label>
+                      </div>
+                      <div className="flex gap-2">
+                        <button type="submit" className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">{editingStaffId ? "تحديث" : "إضافة"}</button>
+                        {editingStaffId && <button type="button" onClick={resetStaffForm} className="rounded-full border border-white/15 px-5 py-2.5 text-xs">إلغاء</button>}
+                      </div>
+                    </form>
+                  )}
+
+                  <input type="text" value={staffSearch} onChange={(e) => setStaffSearch(e.target.value)} placeholder="بحث سريع بالكود أو اليوزر أو الاسم..." className="w-full rounded-xl border border-white/15 bg-[#12141a] px-4 py-2.5 text-sm text-white" />
+
+                  {filteredStaff.map((u) => (
+                    <div key={u.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-4 text-sm">
+                      <div>
+                        <p className="font-extrabold text-white">{u.name} <span className="font-mono text-xs text-zinc-400">({u.employeeCode})</span></p>
+                        <p className="text-xs text-zinc-400">{getStaffDisplayRole(u, staffMetaMap)} • {u.active ? "نشط" : "موقوف"}</p>
+                      </div>
+                      {isGM && (
+                        <div className="flex gap-2">
+                          <button type="button" onClick={() => handleToggleStaffActive(u)} className="rounded-lg border border-amber-500/35 px-3 py-1.5 text-xs text-amber-200">{u.active ? "إيقاف" : "تفعيل"}</button>
+                          <button type="button" onClick={() => handleStartEditStaff(u)} className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-white">تعديل</button>
+                          {u.id !== currentUser.id && !isGeneralManagerUser(u) && <button type="button" onClick={() => handleDeleteStaff(u)} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-xs text-rose-300">حذف/أرشفة</button>}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {usersSubTab === "resets" && (
+                <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                  {resetRequests.map((r) => (
+                    <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
+                      <span>{r.employeeCode} ({r.username}) — {r.status}</span>
+                      {r.status === "pending" && isGM && (
+                        <div className="flex gap-2">
+                          <input type="text" value={resetPasswordsMap[r.id] || ""} onChange={(e) => setResetPasswordsMap((prev) => ({ ...prev, [r.id]: e.target.value }))} placeholder="باسورد جديد" className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-white" />
+                          <button type="button" onClick={() => handleResolveReset(r.id)} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">تعيين</button>
+                          <button type="button" onClick={() => handleRejectReset(r.id)} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-rose-300">رفض</button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {usersSubTab === "sessions" && (
+                <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                  {isGM && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input type="month" value={sessionPurgeMonth} onChange={(e) => setSessionPurgeMonth(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
+                      <button type="button" onClick={handlePurgeSessionsMonthly} className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-300">مسح سجل الدخول والخروج الشهري</button>
+                    </div>
+                  )}
+                  {cleanedSessions.slice(0, 50).map((s) => (
+                    <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-xs">
+                      <span className="font-bold text-white">{s.staffName} ({s.employeeCode})</span>
+                      <span className="text-zinc-400">دخول: {new Date(s.loginAt).toLocaleString("ar-EG")} • المدة: {s.durationMinutes} دقيقة</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {activeSection === "leaves" && (
+            <section className="space-y-6">
+              <form onSubmit={handleLeaveSubmit} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-2 lg:grid-cols-5">
+                <select value={leaveType} onChange={(e) => setLeaveType(e.target.value as LeaveType)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white">{(["عارضة", "اعتيادية", "مرضية", "طارئة"] as LeaveType[]).map((t) => <option key={t} value={t}>{t}</option>)}</select>
+                <input type="date" value={leaveFrom} onChange={(e) => setLeaveFrom(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
+                <input type="date" value={leaveTo} onChange={(e) => setLeaveTo(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
+                <input type="time" value={leaveTime} onChange={(e) => setLeaveTime(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
+                <input type="text" value={leaveReason} onChange={(e) => setLeaveReason(e.target.value)} placeholder="السبب" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
+                <div className="flex gap-2 sm:col-span-2 lg:col-span-5">
+                  <button type="submit" className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">{editingLeaveId ? "تحديث" : "إرسال"}</button>
+                  {editingLeaveId && <button type="button" onClick={() => setEditingLeaveId(null)} className="rounded-full border border-white/15 px-5 py-2.5 text-xs">تراجع</button>}
+                </div>
+                {leaveMsg && <p className="text-xs font-bold text-emerald-300 sm:col-span-5">{leaveMsg}</p>}
               </form>
-              {adminNotes.map((n) => (
-                <div
-                  key={n.id}
-                  className="flex justify-between rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-2.5 text-xs"
-                >
-                  <span>
-                    {n.employeeCode} — {n.summary}
-                  </span>
-                  <span className="text-zinc-500">{n.createdAt}</span>
+
+              {visibleLeaves.map((lv) => (
+                <div key={lv.id} className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-extrabold text-white">{lv.staffName} ({lv.employeeCode}) — {lv.leaveType}</p>
+                      <p className="text-zinc-400">{lv.fromDate} → {lv.toDate} • {lv.reason}</p>
+                    </div>
+                    <span className="rounded-full bg-white/10 px-3 py-1 font-bold text-white">{lv.status}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {lv.status === "pending" && lv.employeeCode.toUpperCase() === currentUser.employeeCode.toUpperCase() && (
+                      <>
+                        <button type="button" onClick={() => { setEditingLeaveId(lv.id); setLeaveType(lv.leaveType); setLeaveFrom(lv.fromDate); setLeaveTo(lv.toDate); setLeaveReason(lv.reason); }} className="rounded-lg border border-white/15 px-3 py-1.5 text-white">تعديل</button>
+                        <button type="button" onClick={() => { cancelLeaveRequest(lv.id, currentUser); reloadAllData(); }} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-rose-300">تراجع</button>
+                      </>
+                    )}
+                    {canApproveLeaves && (
+                      <>
+                        <input type="text" value={reviewNotesMap[lv.id] || ""} onChange={(e) => setReviewNotesMap((prev) => ({ ...prev, [lv.id]: e.target.value }))} placeholder="ملاحظة" className="rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-white" />
+                        <button type="button" onClick={() => handleReviewLeave(lv.id, "approved")} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">قبول</button>
+                        <button type="button" onClick={() => handleReviewLeave(lv.id, "rejected")} className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300">رفض</button>
+                        {isGM && (
+                          <>
+                            <button type="button" onClick={() => handleReturnLeave(lv.id)} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-amber-300">إرجاع</button>
+                            <button type="button" onClick={() => handleDeleteLeave(lv.id)} className="rounded-lg bg-rose-500/20 px-3 py-1.5 font-bold text-rose-200">حذف نهائي</button>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
               ))}
             </section>
           )}
 
-          {section === "audit" && perms.canViewAuditLog && (
-            <div className="space-y-6">
-              <section className="space-y-2 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                <h2 className="text-lg font-extrabold">جلسات العمل</h2>
-                {workSessions.map((ws) => (
-                  <div
-                    key={ws.id}
-                    className="flex justify-between rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-2.5 text-xs"
-                  >
-                    <span>
-                      {ws.employeeCode} — {ws.staffName}
-                    </span>
-                    <span className="font-mono text-sky-300">
-                      {formatDuration(ws.durationMinutes)}
-                    </span>
+          {activeSection === "audit" && effectivePermissions.canViewAuditLog && (
+            <section className="space-y-6">
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setAuditSubTab("logs")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${auditSubTab === "logs" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>سجل التحركات</button>
+                <button type="button" onClick={() => setAuditSubTab("notes")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${auditSubTab === "notes" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الملاحظات</button>
+              </div>
+              {auditSubTab === "logs" ? (
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                  <div className="flex flex-wrap gap-2">
+                    <select value={auditUserFilter} onChange={(e) => setAuditUserFilter(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">
+                      <option value="ALL">الكل (بما فيهم الأكواد التاريخية)</option>
+                      {staffUsers.map((u) => <option key={u.id} value={u.employeeCode.toUpperCase()}>{u.name} ({u.employeeCode})</option>)}
+                    </select>
+                    <input type="text" value={auditFilter} onChange={(e) => setAuditFilter(e.target.value)} placeholder="بحث..." className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2 text-sm text-white" />
+                    {isGM && (
+                      <>
+                        <select value={purgeRange} onChange={(e) => setPurgeRange(e.target.value as AuditPurgeRange)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">
+                          <option value="day">يوم</option>
+                          <option value="month">شهر</option>
+                          <option value="year">سنة</option>
+                          <option value="all">الكل</option>
+                        </select>
+                        <button type="button" onClick={handlePurgeAudit} className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-300">مسح</button>
+                      </>
+                    )}
                   </div>
-                ))}
-              </section>
-              <section className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a]/95 p-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-lg font-extrabold">سجل النشاط</h2>
-                  {isSuperAdmin && (
-                    <div className="flex gap-2">
-                      <select
-                        value={purgeRange}
-                        onChange={(e) =>
-                          setPurgeRange(e.target.value as AuditPurgeRange)
-                        }
-                        className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs"
-                      >
-                        <option value="day">آخر يوم</option>
-                        <option value="month">آخر شهر</option>
-                        <option value="year">آخر سنة</option>
-                        <option value="all">كل السجل</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const res = purgeAuditLogsByRange(
-                            purgeRange,
-                            currentUser
-                          );
-                          setAuditMsg(`تم مسح ${res.deletedCount} سجل.`);
-                          reloadAll();
-                        }}
-                        className="rounded-full border border-rose-500/40 px-4 py-1.5 text-xs text-rose-300"
-                      >
-                        مسح
-                      </button>
+                  {filteredAuditLogs.slice(0, 100).map((log) => (
+                    <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-xs">
+                      <span><strong className="text-white">{log.action}</strong> • {log.target}</span>
+                      <span className="text-zinc-400">{log.staffName} ({log.employeeCode}) • {log.createdAt}</span>
                     </div>
-                  )}
+                  ))}
                 </div>
-                {auditMsg && (
-                  <p className="text-xs text-emerald-300">{auditMsg}</p>
-                )}
-                {auditLogs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="flex justify-between rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-2.5 text-xs"
-                  >
-                    <span>
-                      {log.employeeCode} — {log.staffName} — {log.action}
-                    </span>
-                    <span className="text-zinc-500">{log.createdAt}</span>
-                  </div>
-                ))}
-              </section>
-            </div>
+              ) : (
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                  <form onSubmit={handleAddManualNote} className="flex gap-2">
+                    <input type="text" value={manualNoteInput} onChange={(e) => setManualNoteInput(e.target.value)} placeholder="ملاحظة..." className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                    <button type="submit" className="rounded-xl bg-white px-5 py-2.5 text-xs font-black text-zinc-950">حفظ</button>
+                  </form>
+                  {adminNotes.map((n) => (
+                    <div key={n.id} className="rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3 text-xs">
+                      <p className="font-bold text-white">{n.summary}</p>
+                      <p className="mt-1 text-zinc-400">{n.staffName} • {n.createdAt}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
-        </div>
+        </main>
       </div>
     </div>
   );
