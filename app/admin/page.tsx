@@ -2,6 +2,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import AdminMediaStudio from "@/components/AdminMediaStudio";
+import LeavesSection from "@/components/admin/LeavesSection";
+import CommissionControl, { CommissionRoleType } from "@/components/admin/CommissionControl";
 import {
   AdminPermissions,
   AdminRole,
@@ -10,16 +12,13 @@ import {
   AuditPurgeRange,
   BranchInfo,
   LeaveRequest,
-  LeaveStatus,
-  LeaveType,
   PasswordResetRequest,
   StaffUser,
   WorkSession,
   addAdminChangeNote,
   addBranch,
-  cancelLeaveRequest,
+  canReviewLeaveRequest,
   changeOwnPassword,
-  deleteLeaveRequest,
   deleteStaffUser,
   flushSyncQueue,
   getAdminChangeNotes,
@@ -43,12 +42,8 @@ import {
   rejectPasswordReset,
   requestPasswordReset,
   resolvePasswordReset,
-  returnLeaveToPending,
-  reviewLeaveRequest,
   saveBranches,
   saveStaffUsers,
-  submitLeaveRequest,
-  updateLeaveRequest,
 } from "@/lib/authStorage";
 import {
   Ticket,
@@ -239,6 +234,36 @@ const ALL_EXTENDED_ROLES: ExtendedRoleKey[] = [
   "sales",
   "website_coordinator",
 ];
+
+const EXTENDED_ROLE_SET = new Set<ExtendedRoleKey>(ALL_EXTENDED_ROLES);
+
+function toExtendedRoleKeys(roles?: (AdminRole | ExtendedRoleKey | string)[]): ExtendedRoleKey[] {
+  if (!Array.isArray(roles)) return [];
+  const mapped: ExtendedRoleKey[] = [];
+
+  for (const r of roles) {
+    const raw = String(r);
+    const candidate = (
+      raw === "super_admin" || raw === "admin" ? "general_manager" : raw
+    ) as ExtendedRoleKey;
+
+    if (EXTENDED_ROLE_SET.has(candidate)) {
+      if (!mapped.includes(candidate)) mapped.push(candidate);
+      continue;
+    }
+
+    const normalized = String(normalizeAdminRole(raw as AdminRole));
+    const fallback = (
+      normalized === "super_admin" || normalized === "admin" ? "general_manager" : normalized
+    ) as ExtendedRoleKey;
+
+    if (EXTENDED_ROLE_SET.has(fallback) && !mapped.includes(fallback)) {
+      mapped.push(fallback);
+    }
+  }
+
+  return mapped;
+}
 
 const PERMISSION_LABELS: { key: keyof AdminPermissions; label: string }[] = [
   { key: "canManageSettings", label: "الهوية والإعدادات" },
@@ -691,7 +716,7 @@ function getInitials(name: string): string {
 }
 
 function getAllowedSections(perms: AdminPermissions): AdminSection[] {
-  const list: AdminSection[] = ["dashboard"];
+  const list: AdminSection[] = ["dashboard", "leaves"];
   for (const { key } of PERMISSION_LABELS) {
     if (perms[key]) {
       const sec = PERMISSION_TO_SECTION[key];
@@ -828,10 +853,6 @@ export default function AdminPage() {
   const [salesStockSearch, setSalesStockSearch] = useState("");
 
   const [targetRules, setTargetRules] = useState(DEFAULT_TARGET_RULES);
-  const [overrideUserCode, setOverrideUserCode] = useState("");
-  const [overrideRoleType, setOverrideRoleType] = useState<"sales" | "technicians">("sales");
-  const [overrideRate, setOverrideRate] = useState("7");
-  const [overrideTarget, setOverrideTarget] = useState("25");
 
   const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
   const [staffSearch, setStaffSearch] = useState("");
@@ -856,14 +877,6 @@ export default function AdminPage() {
   const [passMsg, setPassMsg] = useState("");
 
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
-  const [leaveType, setLeaveType] = useState<LeaveType>("عارضة");
-  const [leaveFrom, setLeaveFrom] = useState("");
-  const [leaveTo, setLeaveTo] = useState("");
-  const [leaveTime, setLeaveTime] = useState("09:00");
-  const [leaveReason, setLeaveReason] = useState("");
-  const [leaveMsg, setLeaveMsg] = useState("");
-  const [editingLeaveId, setEditingLeaveId] = useState<string | null>(null);
-  const [reviewNotesMap, setReviewNotesMap] = useState<Record<string, string>>({});
 
   const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
   const [resetPasswordsMap, setResetPasswordsMap] = useState<Record<string, string>>({});
@@ -1655,28 +1668,36 @@ export default function AdminPage() {
     showToast("تم حفظ إعدادات التارجت والعمولات.");
   };
 
-  const handleApplyUserOverride = () => {
-    if (!currentUser || !isGM || !overrideUserCode.trim()) return;
-    const code = overrideUserCode.trim().toUpperCase();
-    const next = {
-      ...targetRules,
-      [overrideRoleType]: {
-        ...targetRules[overrideRoleType],
-        overrides: {
-          ...targetRules[overrideRoleType].overrides,
-          [code]: {
-            rate: Math.max(0, Math.min(100, Number(overrideRate) || 0)),
-            minTarget: Math.max(0, Number(overrideTarget) || 0),
-          },
-        },
-      },
-    };
+  const persistTargetRules = (next: typeof targetRules) => {
     setTargetRules(next);
     if (typeof window !== "undefined") {
       window.localStorage.setItem(TARGET_RULES_KEY, JSON.stringify(next));
     }
-    recordAudit(currentUser, "تخصيص تارجت وعمولة لموظف", `${code} (${overrideRoleType})`);
+  };
+
+  const handleApplyUserOverride = (type: CommissionRoleType, code: string, rate: number, minTarget: number) => {
+    if (!currentUser || !isGM || !code) return;
+    persistTargetRules({
+      ...targetRules,
+      [type]: {
+        ...targetRules[type],
+        overrides: {
+          ...targetRules[type].overrides,
+          [code]: { rate: Math.max(0, Math.min(100, rate || 0)), minTarget: Math.max(0, minTarget || 0) },
+        },
+      },
+    });
+    recordAudit(currentUser, "تخصيص تارجت وعمولة لموظف", `${code} (${type})`);
     showToast(`تم تخصيص التارجت والعمولة للكود ${code}.`);
+  };
+
+  const handleRemoveUserOverride = (type: CommissionRoleType, code: string) => {
+    if (!currentUser || !isGM) return;
+    const overrides = { ...targetRules[type].overrides };
+    delete overrides[code];
+    persistTargetRules({ ...targetRules, [type]: { ...targetRules[type], overrides } });
+    recordAudit(currentUser, "إزالة تخصيص تارجت وعمولة", `${code} (${type})`);
+    showToast(`تم إزالة التخصيص للكود ${code}.`);
   };
 
   const resetStaffForm = () => {
@@ -1698,7 +1719,7 @@ export default function AdminPage() {
     const code = u.employeeCode.toUpperCase();
     const meta = staffMetaMap[code];
     const roleKey = resolveRoleKeyForUser(u, staffMetaMap);
-    const secondary = meta?.secondaryRoles || u.secondaryRoles || [];
+    const secondary = toExtendedRoleKeys(meta?.secondaryRoles || u.secondaryRoles);
     setEditingStaffId(u.id);
     setEmpCode(u.employeeCode);
     setEmpName(u.name);
@@ -1813,58 +1834,6 @@ export default function AdminPage() {
     }
   };
 
-  const handleLeaveSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentUser) return;
-    const composedReason = leaveTime ? `${leaveReason.trim() || "إجازة"} (وقت: ${leaveTime})` : leaveReason.trim();
-    if (editingLeaveId) {
-      const res = updateLeaveRequest(editingLeaveId, currentUser, {
-        leaveType,
-        fromDate: leaveFrom,
-        toDate: leaveTo || leaveFrom,
-        reason: composedReason,
-      });
-      setLeaveMsg(res.message);
-      if (res.ok) {
-        setEditingLeaveId(null);
-        setLeaveFrom("");
-        setLeaveTo("");
-        setLeaveReason("");
-        reloadAllData();
-      }
-      return;
-    }
-
-    const res = submitLeaveRequest(currentUser, leaveType, leaveFrom, leaveTo || leaveFrom, composedReason);
-    setLeaveMsg(res.message);
-    if (res.ok) {
-      setLeaveFrom("");
-      setLeaveTo("");
-      setLeaveReason("");
-      reloadAllData();
-    }
-  };
-
-  const handleReviewLeave = (leaveId: string, status: LeaveStatus) => {
-    if (!currentUser || !canApproveLeaves) return;
-    reviewLeaveRequest(leaveId, status, currentUser, reviewNotesMap[leaveId] || "");
-    reloadAllData();
-    showToast(status === "approved" ? "تمت الموافقة على الإجازة." : "تم رفض الإجازة.");
-  };
-
-  const handleReturnLeave = (leaveId: string) => {
-    if (!currentUser || !isGM) return;
-    returnLeaveToPending(leaveId, currentUser, reviewNotesMap[leaveId] || "إرجاع للمراجعة");
-    reloadAllData();
-  };
-
-  const handleDeleteLeave = (leaveId: string) => {
-    if (!currentUser || !isGM) return;
-    deleteLeaveRequest(leaveId, currentUser);
-    reloadAllData();
-    showToast("تم حذف طلب الإجازة نهائياً.");
-  };
-
   const handleResolveReset = (reqId: string) => {
     if (!currentUser || !isGM) return;
     const nextPass = (resetPasswordsMap[reqId] || "").trim();
@@ -1953,12 +1922,6 @@ export default function AdminPage() {
       (it) => it.name.toLowerCase().includes(q) || it.category.toLowerCase().includes(q)
     );
   }, [accInventory, spareInventory, salesStockSearch]);
-
-  const visibleLeaves = useMemo(() => {
-    if (canApproveLeaves) return leaves.filter((l) => matchesBranch(l.branchId));
-    if (!currentUser) return [];
-    return leaves.filter((l) => l.employeeCode.toUpperCase() === currentUser.employeeCode.toUpperCase());
-  }, [leaves, canApproveLeaves, currentUser, activeBranchFilter]);
 
   const filteredAuditLogs = useMemo(() => {
     const q = auditFilter.trim().toLowerCase();
@@ -2065,7 +2028,7 @@ export default function AdminPage() {
     ...(effectivePermissions.canManageUsers
       ? [{ id: "users" as const, label: "الموظفون والجلسات", badge: resetRequests.filter((r) => r.status === "pending").length || undefined }]
       : []),
-    { id: "leaves", label: "الإجازات", badge: canApproveLeaves ? leaves.filter((l) => l.status === "pending").length || undefined : undefined },
+    { id: "leaves", label: "الإجازات", badge: canApproveLeaves && currentUser ? leaves.filter((l) => l.status === "pending" && canReviewLeaveRequest(currentUser, l)).length || undefined : undefined },
     ...(effectivePermissions.canViewAuditLog ? [{ id: "audit" as const, label: "سجل التحركات" }] : []),
   ];
 
@@ -2160,29 +2123,17 @@ export default function AdminPage() {
               </div>
 
               {isGM && (
-                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-6">
-                  <h2 className="text-lg font-extrabold text-white">إعدادات التارجت والعمولات (سيلز + فنيين الصيانة)</h2>
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
-                      <p className="font-black text-white">السيلز (الافتراضي)</p>
-                      <label className="block text-zinc-400">نسبة العمولة %<input type="number" value={targetRules.sales.defaultRate} onChange={(e) => setTargetRules((prev) => ({ ...prev, sales: { ...prev.sales, defaultRate: Number(e.target.value) || 0 } }))} className="mt-1 w-full rounded-lg border border-white/15 bg-[#12141a] px-3 py-2 text-white" /></label>
-                      <label className="block text-zinc-400">الحد الأدنى للتارجت (عدد عمليات)<input type="number" value={targetRules.sales.minTarget} onChange={(e) => setTargetRules((prev) => ({ ...prev, sales: { ...prev.sales, minTarget: Number(e.target.value) || 0 } }))} className="mt-1 w-full rounded-lg border border-white/15 bg-[#12141a] px-3 py-2 text-white" /></label>
-                    </div>
-                    <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
-                      <p className="font-black text-white">فنيو الصيانة (الافتراضي)</p>
-                      <label className="block text-zinc-400">نسبة العمولة %<input type="number" value={targetRules.technicians.defaultRate} onChange={(e) => setTargetRules((prev) => ({ ...prev, technicians: { ...prev.technicians, defaultRate: Number(e.target.value) || 0 } }))} className="mt-1 w-full rounded-lg border border-white/15 bg-[#12141a] px-3 py-2 text-white" /></label>
-                      <label className="block text-zinc-400">الحد الأدنى للتارجت (أجهزة/تذاكر)<input type="number" value={targetRules.technicians.minTarget} onChange={(e) => setTargetRules((prev) => ({ ...prev, technicians: { ...prev.technicians, minTarget: Number(e.target.value) || 0 } }))} className="mt-1 w-full rounded-lg border border-white/15 bg-[#12141a] px-3 py-2 text-white" /></label>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <input type="text" value={overrideUserCode} onChange={(e) => setOverrideUserCode(e.target.value)} placeholder="كود استثناء (مثال: S1)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
-                    <select value={overrideRoleType} onChange={(e) => setOverrideRoleType(e.target.value as "sales" | "technicians")} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white"><option value="sales">سيلز</option><option value="technicians">صيانة</option></select>
-                    <input type="number" value={overrideRate} onChange={(e) => setOverrideRate(e.target.value)} placeholder="نسبة %" className="w-24 rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
-                    <input type="number" value={overrideTarget} onChange={(e) => setOverrideTarget(e.target.value)} placeholder="تارجت" className="w-24 rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
-                    <button type="button" onClick={handleApplyUserOverride} className="rounded-xl border border-white/20 px-4 py-2 text-xs font-bold text-white">تخصيص ليوزر</button>
-                    <button type="button" onClick={handleSaveTargetRules} className="rounded-xl bg-white px-5 py-2 text-xs font-black text-zinc-950">حفظ الكل</button>
-                  </div>
-                </div>
+                <CommissionControl
+                  rules={targetRules}
+                  staff={staffUsers}
+                  summary={salesCommissionSummary}
+                  monthKey={selectedMonthKey}
+                  onMonthChange={setSelectedMonthKey}
+                  onDefaultsChange={(type, patch) => setTargetRules((prev) => ({ ...prev, [type]: { ...prev[type], ...patch } }))}
+                  onSave={handleSaveTargetRules}
+                  onApplyOverride={handleApplyUserOverride}
+                  onRemoveOverride={handleRemoveUserOverride}
+                />
               )}
 
               <div className="rounded-2xl border border-white/10 bg-[#12141a] p-6">
@@ -2668,53 +2619,14 @@ export default function AdminPage() {
           )}
 
           {activeSection === "leaves" && (
-            <section className="space-y-6">
-              <form onSubmit={handleLeaveSubmit} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-2 lg:grid-cols-5">
-                <select value={leaveType} onChange={(e) => setLeaveType(e.target.value as LeaveType)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white">{(["عارضة", "اعتيادية", "مرضية", "طارئة"] as LeaveType[]).map((t) => <option key={t} value={t}>{t}</option>)}</select>
-                <input type="date" value={leaveFrom} onChange={(e) => setLeaveFrom(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
-                <input type="date" value={leaveTo} onChange={(e) => setLeaveTo(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
-                <input type="time" value={leaveTime} onChange={(e) => setLeaveTime(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
-                <input type="text" value={leaveReason} onChange={(e) => setLeaveReason(e.target.value)} placeholder="السبب" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
-                <div className="flex gap-2 sm:col-span-2 lg:col-span-5">
-                  <button type="submit" className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">{editingLeaveId ? "تحديث" : "إرسال"}</button>
-                  {editingLeaveId && <button type="button" onClick={() => setEditingLeaveId(null)} className="rounded-full border border-white/15 px-5 py-2.5 text-xs">تراجع</button>}
-                </div>
-                {leaveMsg && <p className="text-xs font-bold text-emerald-300 sm:col-span-5">{leaveMsg}</p>}
-              </form>
-
-              {visibleLeaves.map((lv) => (
-                <div key={lv.id} className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-4 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-extrabold text-white">{lv.staffName} ({lv.employeeCode}) — {lv.leaveType}</p>
-                      <p className="text-zinc-400">{lv.fromDate} → {lv.toDate} • {lv.reason}</p>
-                    </div>
-                    <span className="rounded-full bg-white/10 px-3 py-1 font-bold text-white">{lv.status}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {lv.status === "pending" && lv.employeeCode.toUpperCase() === currentUser.employeeCode.toUpperCase() && (
-                      <>
-                        <button type="button" onClick={() => { setEditingLeaveId(lv.id); setLeaveType(lv.leaveType); setLeaveFrom(lv.fromDate); setLeaveTo(lv.toDate); setLeaveReason(lv.reason); }} className="rounded-lg border border-white/15 px-3 py-1.5 text-white">تعديل</button>
-                        <button type="button" onClick={() => { cancelLeaveRequest(lv.id, currentUser); reloadAllData(); }} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-rose-300">تراجع</button>
-                      </>
-                    )}
-                    {canApproveLeaves && (
-                      <>
-                        <input type="text" value={reviewNotesMap[lv.id] || ""} onChange={(e) => setReviewNotesMap((prev) => ({ ...prev, [lv.id]: e.target.value }))} placeholder="ملاحظة" className="rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-white" />
-                        <button type="button" onClick={() => handleReviewLeave(lv.id, "approved")} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">قبول</button>
-                        <button type="button" onClick={() => handleReviewLeave(lv.id, "rejected")} className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300">رفض</button>
-                        {isGM && (
-                          <>
-                            <button type="button" onClick={() => handleReturnLeave(lv.id)} className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-amber-300">إرجاع</button>
-                            <button type="button" onClick={() => handleDeleteLeave(lv.id)} className="rounded-lg bg-rose-500/20 px-3 py-1.5 font-bold text-rose-200">حذف نهائي</button>
-                          </>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </section>
+            <LeavesSection
+              currentUser={currentUser}
+              leaves={leaves.filter((l) => matchesBranch(l.branchId))}
+              isGM={isGM}
+              canApprove={canApproveLeaves}
+              onChanged={reloadAllData}
+              showToast={showToast}
+            />
           )}
 
           {activeSection === "audit" && effectivePermissions.canViewAuditLog && (

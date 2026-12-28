@@ -736,6 +736,9 @@ export function updateLeaveRequest(
   if (target.employeeCode !== actor.employeeCode && !isGeneralManagerUser(actor)) {
     return { ok: false, message: "غير مسموح بتعديل طلب موظف آخر." };
   }
+  if (target.quickUnlockOverride === false && !isGeneralManagerUser(actor)) {
+    return { ok: false, message: "الطلب مقفول. افتحه أولاً." };
+  }
   const updatedAt = new Date().toLocaleString("ar-EG");
   const next = list.map((l) =>
     l.id === leaveId
@@ -768,6 +771,9 @@ export function cancelLeaveRequest(
   if (target.employeeCode !== actor.employeeCode && !isGeneralManagerUser(actor)) {
     return { ok: false, message: "غير مسموح بإلغاء طلب موظف آخر." };
   }
+  if (target.quickUnlockOverride === false && !isGeneralManagerUser(actor)) {
+    return { ok: false, message: "الطلب مقفول. افتحه أولاً." };
+  }
   writeJson(LEAVES_KEY, list.filter((l) => l.id !== leaveId), "leaves-updated");
   recordAudit(actor, "إلغاء طلب إجازة", `${target.employeeCode} - ${target.leaveType}`);
   return { ok: true, message: "تم إلغاء طلب الإجازة." };
@@ -796,19 +802,37 @@ export function deleteLeaveRequest(
   return { ok: true, message: "تم حذف طلب الإجازة نهائياً." };
 }
 
+// قاعدة الموافقة: المدير العام يراجع أي طلب. مدير الفرع يراجع طلبات موظفي فرعه فقط،
+// وطلبه هو (أو طلب مدير فرع آخر) للمدير العام.
+export function canReviewLeaveRequest(reviewer: StaffUser, request: LeaveRequest): boolean {
+  const meta = readJson<Record<string, { roleKey?: string }>>("bebo_masr_staff_meta_v1", {});
+  const rolesOf = (user: StaffUser) => {
+    const metaRole = meta[user.employeeCode.toUpperCase()]?.roleKey;
+    return [metaRole || user.role, ...(user.secondaryRoles || [])].map((r) => normalizeAdminRole(r));
+  };
+
+  const reviewerRoles = rolesOf(reviewer);
+  if (isGeneralManagerUser(reviewer) || reviewerRoles.includes("general_manager")) return true;
+  if (!reviewerRoles.includes("branch_manager")) return false;
+
+  const code = request.employeeCode.toUpperCase();
+  if (code === reviewer.employeeCode.toUpperCase()) return false;
+  const requester = getStaffUsers().find((u) => u.employeeCode.toUpperCase() === code);
+  if (!requester) return false;
+  const requesterRoles = rolesOf(requester);
+  if (requesterRoles.includes("general_manager") || requesterRoles.includes("branch_manager")) return false;
+  return !reviewer.branchId || reviewer.branchId === "ALL" || request.branchId === reviewer.branchId;
+}
+
 export function reviewLeaveRequest(
   leaveId: string,
   status: LeaveStatus,
   reviewer: StaffUser,
   reviewNote = ""
 ): void {
-  const canReview =
-    isGeneralManagerUser(reviewer) ||
-    normalizeAdminRole(reviewer.role) === "branch_manager";
-  if (!canReview) return;
-
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
+  if (!target || !canReviewLeaveRequest(reviewer, target)) return;
   const reviewedAt = new Date().toLocaleString("ar-EG");
   const next = list.map((l) =>
     l.id === leaveId
