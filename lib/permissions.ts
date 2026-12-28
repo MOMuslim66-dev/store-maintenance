@@ -24,7 +24,8 @@ export type PermissionKey =
   | "edit_commission_rates"
   | "view_reports"
   | "view_audit_log"
-  | "purge_audit_log";
+  | "purge_audit_log"
+  | "manage_design";
 
 export const ROLE_PERMISSIONS: Record<ExtendedRoleKey, PermissionKey[]> = {
   general_manager: [
@@ -50,6 +51,7 @@ export const ROLE_PERMISSIONS: Record<ExtendedRoleKey, PermissionKey[]> = {
     "view_reports",
     "view_audit_log",
     "purge_audit_log",
+    "manage_design",
   ],
   branch_manager: [
     "view_admin",
@@ -80,9 +82,16 @@ export const ROLE_PERMISSIONS: Record<ExtendedRoleKey, PermissionKey[]> = {
     "view_admin",
     "manage_products",
     "manage_categories",
+    "manage_design",
     "edit_branding_draft",
     "publish_branding",
     "approve_inventory_sheets",
+  ],
+  designer: [
+    "view_admin",
+    "manage_design",
+    "edit_branding_draft",
+    "publish_branding",
   ],
   custom: ["view_admin"],
 };
@@ -96,6 +105,7 @@ export function normalizeToSixRoles(role?: string | null): ExtendedRoleKey {
   if (mapped === "warehouse_keeper") return "warehouse_keeper";
   if (mapped === "website_coordinator") return "website_coordinator";
   if (mapped === "sales") return "sales";
+  if (mapped === "designer") return "designer";
   return "custom";
 }
 
@@ -115,6 +125,17 @@ export function canCurrentUser(permission: PermissionKey): boolean {
   const primary = resolveRoleKeyForUser(user, metaMap);
   if (hasRolePermission(primary, permission)) return true;
   return (user.secondaryRoles || []).some((r) => hasRolePermission(r, permission));
+}
+
+/**
+ * بوابة لوحة المصمم.
+ * تُسمح لأي حساب يملك manage_design، أو أي حساب يملك صلاحيتي
+ * تعديل ونشر الهوية البصرية معًا (edit_branding_draft + publish_branding)
+ * حتى لا تُقفل اللوحة على أدوار البراندنج القديمة.
+ */
+export function canAccessDesignStudio(): boolean {
+  if (canCurrentUser("manage_design")) return true;
+  return canCurrentUser("edit_branding_draft") && canCurrentUser("publish_branding");
 }
 
 export function getCurrentUserRole(): ExtendedRoleKey | null {

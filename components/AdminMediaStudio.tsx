@@ -1,7 +1,22 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import {
+  DEFAULT_ANNOUNCEMENT_CONFIG,
+  DEFAULT_INTRO_CONFIG,
+  getAnnouncementConfig,
+  getIntroConfig,
+  saveAnnouncementConfig,
+  saveIntroConfig,
+} from "@/lib/storeStorage";
+import { getOwnerDesignSettings, saveOwnerDesignSettings } from "@/lib/ownerDesign";
 
+/**
+ * استوديو الوسائط: يتحكم في الإعدادات الحقيقية التي تقرأها الصفحة العامة:
+ * - اللوجو: designExt.logoUrl (نفس مفتاح استوديو التصميم bebo_masr_design_studio_v1)
+ * - شاشة الدخول (Intro): bebo_masr_intro_config_v1
+ * - شريط التنبيهات: bebo_masr_announcement_config_v1
+ */
 export interface MediaStudioConfig {
   logoUrl: string;
   introEnabled: boolean;
@@ -13,17 +28,15 @@ export interface MediaStudioConfig {
   tickerSpeedSec: number;
 }
 
-const MEDIA_STUDIO_KEY = "bebo_masr_media_studio_v1";
-
 const DEFAULT_MEDIA_CONFIG: MediaStudioConfig = {
   logoUrl: "",
-  introEnabled: true,
-  introTitle: "BEBO MASR",
-  introSubtitle: "صيانة وإكسسوارات بمعايير دقيقة",
-  introDurationMs: 1400,
-  tickerEnabled: true,
-  tickerText: "شحن سريع + متابعة صيانة لحظية برقم التذكرة",
-  tickerSpeedSec: 18,
+  introEnabled: DEFAULT_INTRO_CONFIG.enabled,
+  introTitle: DEFAULT_INTRO_CONFIG.title,
+  introSubtitle: DEFAULT_INTRO_CONFIG.subtitle,
+  introDurationMs: DEFAULT_INTRO_CONFIG.durationMs,
+  tickerEnabled: DEFAULT_ANNOUNCEMENT_CONFIG.enabled,
+  tickerText: DEFAULT_ANNOUNCEMENT_CONFIG.text,
+  tickerSpeedSec: DEFAULT_ANNOUNCEMENT_CONFIG.speedSeconds,
 };
 
 function isSafeMediaInput(value: string): boolean {
@@ -42,9 +55,19 @@ function isSafeMediaInput(value: string): boolean {
 export function loadMediaStudioConfig(): MediaStudioConfig {
   if (typeof window === "undefined") return DEFAULT_MEDIA_CONFIG;
   try {
-    const raw = window.localStorage.getItem(MEDIA_STUDIO_KEY);
-    if (!raw) return DEFAULT_MEDIA_CONFIG;
-    return { ...DEFAULT_MEDIA_CONFIG, ...(JSON.parse(raw) as Partial<MediaStudioConfig>) };
+    const intro = getIntroConfig();
+    const announcement = getAnnouncementConfig();
+    const design = getOwnerDesignSettings();
+    return {
+      logoUrl: design.logoUrl || "",
+      introEnabled: intro.enabled,
+      introTitle: intro.title,
+      introSubtitle: intro.subtitle,
+      introDurationMs: intro.durationMs,
+      tickerEnabled: announcement.enabled,
+      tickerText: announcement.text,
+      tickerSpeedSec: announcement.speedSeconds,
+    };
   } catch {
     return DEFAULT_MEDIA_CONFIG;
   }
@@ -55,7 +78,12 @@ export default function AdminMediaStudio() {
   const [savedNotice, setSavedNotice] = useState<string>("");
 
   useEffect(() => {
-    setConfig(loadMediaStudioConfig());
+    // تأجيل القراءة من localStorage خطوة واحدة لتفادي اختلاف الـ hydration
+    // وتفادي تحديث الحالة بشكل متزامن داخل الـ effect.
+    const timer = window.setTimeout(() => {
+      setConfig(loadMediaStudioConfig());
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const handleUploadLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -77,16 +105,31 @@ export default function AdminMediaStudio() {
       setSavedNotice("رابط اللوجو غير صالح. استخدم https:// أو مساراً محلياً.");
       return;
     }
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.setItem(MEDIA_STUDIO_KEY, JSON.stringify(config));
-        window.dispatchEvent(new Event("media-studio-updated"));
-      } catch {
-        setSavedNotice("تعذر الحفظ بسبب مساحة التخزين.");
-        return;
-      }
+    try {
+      const intro = getIntroConfig();
+      saveIntroConfig({
+        ...intro,
+        enabled: config.introEnabled,
+        title: config.introTitle.trim() || DEFAULT_INTRO_CONFIG.title,
+        subtitle: config.introSubtitle.trim(),
+        durationMs: Math.min(6000, Math.max(400, Number(config.introDurationMs) || 1400)),
+      });
+
+      const announcement = getAnnouncementConfig();
+      saveAnnouncementConfig({
+        ...announcement,
+        enabled: config.tickerEnabled,
+        text: config.tickerText.trim(),
+        speedSeconds: Math.min(60, Math.max(5, Number(config.tickerSpeedSec) || 18)),
+      });
+
+      // دمج اللوجو مع باقي إعدادات التصميم دون المساس بها.
+      saveOwnerDesignSettings({ logoUrl: config.logoUrl.trim() });
+    } catch {
+      setSavedNotice("تعذر الحفظ بسبب مساحة التخزين.");
+      return;
     }
-    setSavedNotice("تم حفظ إعدادات الـ Intro والتنبيهات واللوجو.");
+    setSavedNotice("تم حفظ إعدادات الـ Intro والتنبيهات واللوجو ونشرها على الموقع.");
   };
 
   return (
@@ -141,6 +184,9 @@ export default function AdminMediaStudio() {
               />
             </div>
           )}
+          <p className="text-[11px] text-zinc-500">
+            ملاحظة: ظهور اللوجو بدل اسم الموقع يعتمد أيضاً على خيار «استخدام اللوجو بدل الاسم» في استوديو التصميم.
+          </p>
         </div>
 
         <div className="space-y-3 rounded-xl border border-white/10 bg-[#0b0c10] p-4">

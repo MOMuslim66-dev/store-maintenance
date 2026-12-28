@@ -5,6 +5,7 @@ export type AdminRole =
   | "warehouse_keeper"
   | "sales"
   | "website_coordinator"
+  | "designer"
   | "custom"
   // Legacy aliases kept for backward compatibility with existing localStorage data
   | "super_admin"
@@ -55,7 +56,7 @@ export interface AuditLogEntry {
   syncStatus?: "synced" | "queued";
 }
 
-export type AuditPurgeRange = "day" | "month" | "year" | "all";
+export type AuditPurgeRange = "day" | "week" | "month" | "year" | "all";
 
 export interface WorkSession {
   id: string;
@@ -133,6 +134,7 @@ export const ROLE_LABELS: Record<AdminRole, string> = {
   warehouse_keeper: "أمين المخزن",
   sales: "السيلز والعمولات",
   website_coordinator: "منسق الموقع والمحتوى",
+  designer: "المصمم",
   custom: "صلاحيات مخصصة",
   super_admin: "المدير العام",
   store_admin: "منسق الموقع والمحتوى",
@@ -149,6 +151,7 @@ export function normalizeAdminRole(role?: string): AdminRole {
   if (role === "warehouse_keeper" || role === "storekeeper") return "warehouse_keeper";
   if (role === "branch_manager") return "branch_manager";
   if (role === "sales") return "sales";
+  if (role === "designer") return "designer";
   if (role === "custom") return "custom";
   return "sales";
 }
@@ -186,6 +189,18 @@ export function getPermissionsForRole(
       canManageSales: true,
       canManageWarehouse: true,
       canManageBranch: true,
+    };
+  }
+  if (normalized === "designer") {
+    return {
+      canManageSettings: true,
+      canManageStore: false,
+      canManageTickets: false,
+      canManageUsers: false,
+      canViewAuditLog: false,
+      canManageSales: false,
+      canManageWarehouse: false,
+      canManageBranch: false,
     };
   }
   if (normalized === "website_coordinator") {
@@ -641,6 +656,7 @@ export function purgeAuditLogsByRange(
   const current = getAuditLogs();
   const labels: Record<AuditPurgeRange, string> = {
     day: "آخر يوم",
+    week: "آخر أسبوع",
     month: "آخر شهر",
     year: "آخر سنة",
     all: "كل السجل",
@@ -651,9 +667,32 @@ export function purgeAuditLogsByRange(
     addAdminChangeNote(actor, `مسح سجل النشاط بالكامل (${current.length} سجل)`, "auto");
     return { deletedCount: current.length, label: labels[range] };
   }
-  const keepCount = range === "day" ? 25 : range === "month" ? 100 : 250;
-  const deletedCount = Math.max(0, current.length - keepCount);
-  const kept = current.slice(0, keepCount);
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const cutoff =
+    Date.now() -
+    (range === "day"
+      ? DAY_MS
+      : range === "week"
+        ? 7 * DAY_MS
+        : range === "month"
+          ? 30 * DAY_MS
+          : 365 * DAY_MS);
+
+  // createdAt نص محلي (ar-EG) غير قابل للتحليل، لذلك نعتمد على الطابع الزمني
+  // الموجود في بداية المعرّف (id = `${Date.now()}-xxxx`) مع الرجوع إلى createdAt.
+  const entryTimestamp = (entry: AuditLogEntry): number => {
+    const fromId = Number(String(entry.id).split("-")[0]);
+    if (Number.isFinite(fromId) && fromId > 0) return fromId;
+    const parsed = Date.parse(entry.createdAt);
+    return Number.isFinite(parsed) ? parsed : Number.NaN;
+  };
+
+  const kept = current.filter((entry) => {
+    const ts = entryTimestamp(entry);
+    if (!Number.isFinite(ts)) return true; // لا نحذف سجلاً مجهول التاريخ
+    return ts >= cutoff;
+  });
+  const deletedCount = Math.max(0, current.length - kept.length);
   writeJson(AUDIT_KEY, kept, "audit-updated");
   addAdminChangeNote(
     actor,
@@ -661,6 +700,30 @@ export function purgeAuditLogsByRange(
     "auto"
   );
   return { deletedCount, label: labels[range] };
+}
+
+// مسح سجل تسجيل الدخول والخروج — شهري فقط (يحذف الجلسات الأقدم من 30 يومًا، ويحتفظ بالجلسات النشطة)
+export function purgeWorkSessionsMonthly(actor: StaffUser): { deletedCount: number; label: string } {
+  if (!isGeneralManagerUser(actor)) {
+    return { deletedCount: 0, label: "غير مصرح" };
+  }
+  const current = getWorkSessions();
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - 30 * DAY_MS;
+  const kept = current.filter((s) => {
+    if (s.status === "active") return true;
+    const ts = Date.parse(s.loginAt);
+    if (!Number.isFinite(ts)) return true;
+    return ts >= cutoff;
+  });
+  const deletedCount = Math.max(0, current.length - kept.length);
+  writeJson(WORK_SESSIONS_KEY, kept, "sessions-updated");
+  addAdminChangeNote(
+    actor,
+    `مسح سجل تسجيل الدخول والخروج (آخر شهر): ${deletedCount} جلسة`,
+    "auto"
+  );
+  return { deletedCount, label: "آخر شهر" };
 }
 
 export function getAdminChangeNotes(): AdminChangeNote[] {

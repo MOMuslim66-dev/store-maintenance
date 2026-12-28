@@ -20,16 +20,20 @@ export default function OwnerCreditBar() {
   const [isOwner, setIsOwner] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
     const refresh = () => {
       setSettings(getOwnerBarSettings());
       setIsOwner(isOwnerLoggedIn());
     };
-    refresh();
+    // تأجيل التهيئة خطوة واحدة لتفادي اختلاف الـ hydration.
+    const timer = window.setTimeout(() => {
+      setMounted(true);
+      refresh();
+    }, 0);
     window.addEventListener("owner-bar-updated", refresh);
     window.addEventListener("owner-session-updated", refresh);
     window.addEventListener("storage", refresh);
     return () => {
+      window.clearTimeout(timer);
       window.removeEventListener("owner-bar-updated", refresh);
       window.removeEventListener("owner-session-updated", refresh);
       window.removeEventListener("storage", refresh);

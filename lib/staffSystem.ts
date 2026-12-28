@@ -14,6 +14,7 @@ export type ExtendedRoleKey =
   | "warehouse_keeper"
   | "sales"
   | "website_coordinator"
+  | "designer"
   | "custom";
 
 export type BrandingFontKey =
@@ -155,10 +156,10 @@ export const BRANDING_FONT_CSS: Record<BrandingFontKey, string> = {
   cairo: "var(--font-cairo), 'Cairo', sans-serif",
   tajawal: "var(--font-tajawal), 'Tajawal', sans-serif",
   almarai: "var(--font-almarai), 'Almarai', sans-serif",
-  amiri: "'Amiri', 'Cairo', serif",
-  changa: "'Changa', 'Cairo', sans-serif",
-  poppins: "'Poppins', 'Cairo', sans-serif",
-  inter: "'Inter', 'Cairo', sans-serif",
+  amiri: "var(--font-amiri), 'Amiri', 'Cairo', serif",
+  changa: "var(--font-changa), 'Changa', 'Cairo', sans-serif",
+  poppins: "var(--font-poppins), 'Poppins', 'Cairo', sans-serif",
+  inter: "var(--font-inter), 'Inter', 'Cairo', sans-serif",
 };
 
 export const DEFAULT_BRANDING_LAYOUT: BrandingLayoutConfig = {
@@ -184,6 +185,7 @@ export const EXTENDED_ROLE_LABELS: Record<ExtendedRoleKey, string> = {
   warehouse_keeper: "أمين المخزن",
   sales: "السيلز والعمولات",
   website_coordinator: "منسق الموقع والمحتوى",
+  designer: "المصمم",
   custom: "صلاحيات مخصصة",
 };
 
@@ -205,6 +207,7 @@ const DEFAULT_ROLE_BY_CODE: Record<string, ExtendedRoleKey> = {
   "EMP-007": "maintenance_supervisor",
   "EMP-008": "maintenance_supervisor",
   "EMP-009": "sales",
+  "EMP-010": "designer",
 };
 
 function readStorageJson<T>(key: string, fallback: T): T {
@@ -243,6 +246,7 @@ export function normalizeRoleKey(roleKey?: string): ExtendedRoleKey {
   if (roleKey === "storekeeper" || roleKey === "warehouse_keeper") return "warehouse_keeper";
   if (roleKey === "store_admin" || roleKey === "website_coordinator") return "website_coordinator";
   if (roleKey === "sales" || roleKey === "reception" || roleKey === "cashier") return "sales";
+  if (roleKey === "designer") return "designer";
   if (roleKey === "custom") return "custom";
   return "sales";
 }
@@ -285,6 +289,14 @@ export function saveStaffMeta(employeeCode: string, meta: StaffMeta): void {
     branchId: meta.branchId || current[upper]?.branchId || "BR-01",
     commissionRate: Math.max(0, Math.min(100, Number(meta.commissionRate) || 0)),
   };
+  writeStorageJson(STAFF_META_STORAGE_KEY, current, "staff-updated");
+}
+
+export function deleteStaffMeta(employeeCode: string): void {
+  const current = getStaffMetaMap();
+  const upper = employeeCode.toUpperCase();
+  if (!(upper in current)) return;
+  delete current[upper];
   writeStorageJson(STAFF_META_STORAGE_KEY, current, "staff-updated");
 }
 
@@ -577,8 +589,13 @@ export function computePriceDiffs(
   return diffs.slice(0, 20);
 }
 
+let lastProductIdBase = 0;
+
 export function inventoryToStoreProducts(items: InventorySheetItem[]): Product[] {
-  const base = Date.now();
+  // نضمن معرّفات فريدة ومتزايدة حتى لو تم الاستدعاء أكثر من مرة في نفس المللي ثانية.
+  const now = Date.now();
+  const base = Math.max(now, lastProductIdBase + items.length + 1);
+  lastProductIdBase = base;
   return items.map((item, idx) => ({
     id: base + idx,
     name: item.name,

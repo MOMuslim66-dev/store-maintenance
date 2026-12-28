@@ -6,7 +6,13 @@
 // المدير العام- يقدر يشوفها أو يمسحها أو يوقفها.
 
 import React, { useEffect, useState } from "react";
-import { isOwnerLoggedIn, loginOwner, logoutOwner } from "@/lib/ownerAccess";
+import {
+  getOwnerLockRemaining,
+  getOwnerSessionRemaining,
+  isOwnerLoggedIn,
+  loginOwner,
+  logoutOwner,
+} from "@/lib/ownerAccess";
 import {
   DEFAULT_OWNER_BAR,
   OwnerBarAlign,
@@ -32,25 +38,53 @@ export default function OwnerPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [lockSeconds, setLockSeconds] = useState(0);
+  const [sessionMinutes, setSessionMinutes] = useState(0);
 
   const [bar, setBar] = useState<OwnerBarSettings>(DEFAULT_OWNER_BAR);
   const [design, setDesign] = useState<OwnerDesignSettings>(getOwnerDesignSettings());
   const [savedMsg, setSavedMsg] = useState("");
 
   useEffect(() => {
-    setLoggedIn(isOwnerLoggedIn());
-    setAuthChecked(true);
-    setBar(getOwnerBarSettings());
-    setDesign(getOwnerDesignSettings());
+    // تأجيل قراءة الحالة من localStorage لتفادي اختلاف الـ hydration.
+    const timer = window.setTimeout(() => {
+      setLoggedIn(isOwnerLoggedIn());
+      setAuthChecked(true);
+      setBar(getOwnerBarSettings());
+      setDesign(getOwnerDesignSettings());
+      setLockSeconds(Math.ceil(getOwnerLockRemaining() / 1000));
+      setSessionMinutes(Math.ceil(getOwnerSessionRemaining() / 60000));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // عدّاد بسيط لقفل المحاولات + الوقت المتبقي من الجلسة
+  useEffect(() => {
+    const tick = window.setInterval(() => {
+      setLockSeconds(Math.ceil(getOwnerLockRemaining() / 1000));
+      setSessionMinutes(Math.ceil(getOwnerSessionRemaining() / 60000));
+    }, 1000);
+    return () => window.clearInterval(tick);
   }, []);
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
+    if (lockSeconds > 0) {
+      setError(`تم قفل الدخول مؤقتًا. حاول بعد ${lockSeconds} ثانية.`);
+      return;
+    }
     if (loginOwner(username, password)) {
       setLoggedIn(true);
       setError("");
+      setPassword("");
     } else {
-      setError("اسم المستخدم أو الرقم السري غلط.");
+      const remaining = getOwnerLockRemaining();
+      setLockSeconds(Math.ceil(remaining / 1000));
+      setError(
+        remaining > 0
+          ? `محاولات كثيرة خاطئة. تم قفل الدخول ${Math.ceil(remaining / 1000)} ثانية.`
+          : "اسم المستخدم أو الرقم السري غلط."
+      );
     }
   };
 
@@ -88,8 +122,25 @@ export default function OwnerPage() {
             <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="اسم المستخدم" className={FIELD} />
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="الرقم السري" className={FIELD} />
             {error && <p className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs font-bold text-rose-300">{error}</p>}
-            <button type="submit" className="w-full rounded-full bg-white py-3 text-sm font-black text-zinc-950">دخول</button>
+            <button
+              type="submit"
+              disabled={lockSeconds > 0}
+              className="w-full rounded-full bg-white py-3 text-sm font-black text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {lockSeconds > 0 ? `مقفول (${lockSeconds} ث)` : "دخول"}
+            </button>
           </form>
+          <div className="mt-6 space-y-2 rounded-2xl border border-white/10 bg-[#0b0c10] p-4 text-[11px] leading-relaxed text-zinc-400">
+            <p className="font-extrabold text-zinc-200">كيف تغيّر الاسم والرقم السري؟</p>
+            <p>
+              أنشئ ملف <code className="rounded bg-white/10 px-1">.env.local</code> في جذر المشروع وضع فيه:
+            </p>
+            <pre className="overflow-x-auto rounded-lg bg-black/50 p-2 text-[10px] text-emerald-300" dir="ltr">
+{`NEXT_PUBLIC_OWNER_USERNAME=your_user
+NEXT_PUBLIC_OWNER_PASSWORD=your_strong_password`}
+            </pre>
+            <p>ثم أعد تشغيل السيرفر. الحماية هنا على مستوى الواجهة (client-side) لأن البيانات حاليًا في المتصفح؛ عند الانتقال لقاعدة بيانات انقل التحقق إلى API + HttpOnly cookie.</p>
+          </div>
         </div>
       </div>
     );
@@ -101,6 +152,9 @@ export default function OwnerPage() {
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-black text-white">لوحة صاحب المشروع</h1>
           <div className="flex items-center gap-3">
+            {sessionMinutes > 0 && (
+              <span className="text-[11px] text-zinc-500">الجلسة تنتهي بعد {sessionMinutes} دقيقة</span>
+            )}
             {savedMsg && <span className="text-xs font-bold text-emerald-300">{savedMsg}</span>}
             <button type="button" onClick={() => { logoutOwner(); setLoggedIn(false); }} className="rounded-full border border-white/15 px-4 py-2 text-xs text-white">خروج</button>
           </div>

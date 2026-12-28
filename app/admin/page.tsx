@@ -1,9 +1,12 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import AdminMediaStudio from "@/components/AdminMediaStudio";
 import LeavesSection from "@/components/admin/LeavesSection";
 import CommissionControl, { CommissionRoleType } from "@/components/admin/CommissionControl";
+import TargetBoard, { SalesMotivationCard } from "@/components/admin/TargetBoard";
+import { hasRolePermission } from "@/lib/permissions";
 import {
   AdminPermissions,
   AdminRole,
@@ -84,6 +87,7 @@ import {
   buildPermissionsForExtendedRole,
   computePriceDiffs,
   computeSheetDeltaHash,
+  deleteStaffMeta,
   evaluateSheetProtectionWarnings,
   getAccessoriesInventory,
   getBrandingLayout,
@@ -174,6 +178,10 @@ interface ExtendedDesignSettings {
   trackingAccentColor: string;
   trackingBgColor: string;
   customFonts: CustomFontAsset[];
+  whatsappNumber: string;
+  contactEmail: string;
+  instagramUrl: string;
+  tiktokUrl: string;
 }
 
 const DESIGN_EXT_STORAGE_KEY = "bebo_masr_design_studio_v1";
@@ -205,6 +213,10 @@ const DEFAULT_DESIGN_EXT: ExtendedDesignSettings = {
   trackingAccentColor: "#34d399",
   trackingBgColor: "#0b0c10",
   customFonts: [],
+  whatsappNumber: "201000000000",
+  contactEmail: "center@example.com",
+  instagramUrl: "https://instagram.com/your_center",
+  tiktokUrl: "https://tiktok.com/@your_center",
 };
 
 const DEFAULT_TARGET_RULES: {
@@ -233,6 +245,7 @@ const ALL_EXTENDED_ROLES: ExtendedRoleKey[] = [
   "warehouse_keeper",
   "sales",
   "website_coordinator",
+  "designer",
 ];
 
 const EXTENDED_ROLE_SET = new Set<ExtendedRoleKey>(ALL_EXTENDED_ROLES);
@@ -336,7 +349,12 @@ function safeReadArray<T>(key: string): T[] {
 }
 
 function loadDesignExt(): ExtendedDesignSettings {
-  return safeReadJson<ExtendedDesignSettings>(DESIGN_EXT_STORAGE_KEY, DEFAULT_DESIGN_EXT);
+  // ندمج الافتراضيات مع المخزَّن لأن نفس المفتاح يُكتب أيضاً من صفحة المالك
+  // بحقول أقل، وأي حقل ناقص يجب أن يرجع لقيمته الافتراضية بدل undefined.
+  const stored = safeReadJson<Partial<ExtendedDesignSettings>>(DESIGN_EXT_STORAGE_KEY, {});
+  const merged: ExtendedDesignSettings = { ...DEFAULT_DESIGN_EXT, ...stored };
+  merged.customFonts = Array.isArray(stored.customFonts) ? stored.customFonts : [];
+  return merged;
 }
 
 function saveDesignExt(data: ExtendedDesignSettings): void {
@@ -966,8 +984,12 @@ export default function AdminPage() {
   };
 
   useEffect(() => {
-    reloadAllData();
-    setAuthChecked(true);
+    // نؤجل التحميل خطوة واحدة: يمنع اختلاف الـ hydration ويجنّب تحديث الحالة
+    // بشكل متزامن داخل الـ effect (قراءة localStorage نظام خارجي).
+    const bootTimer = window.setTimeout(() => {
+      reloadAllData();
+      setAuthChecked(true);
+    }, 0);
 
     const onSync = () => reloadAllData();
     const onOnline = () => {
@@ -998,6 +1020,7 @@ export default function AdminPage() {
     window.addEventListener("offline", onOffline);
 
     return () => {
+      window.clearTimeout(bootTimer);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       for (const ev of events) window.removeEventListener(ev, onSync);
       window.removeEventListener("online", onOnline);
@@ -1071,6 +1094,16 @@ export default function AdminPage() {
   }, [currentUser, effectiveRoleKey]);
 
   const isBranchMgr = effectiveRoleKey === "branch_manager";
+
+  const canDesign = useMemo(() => {
+    if (!currentUser) return false;
+    const keys = [effectiveRoleKey, ...toExtendedRoleKeys(currentUser.secondaryRoles)];
+    return keys.some(
+      (r) =>
+        hasRolePermission(r, "manage_design") ||
+        (hasRolePermission(r, "edit_branding_draft") && hasRolePermission(r, "publish_branding"))
+    );
+  }, [currentUser, effectiveRoleKey]);
   const canApproveLeaves = isGM || isBranchMgr;
   const allowedSections = useMemo(
     () => getAllowedSections(effectivePermissions),
@@ -1079,7 +1112,8 @@ export default function AdminPage() {
 
   useEffect(() => {
     if (!allowedSections.includes(activeSection)) {
-      setActiveSection("dashboard");
+      const fixTimer = window.setTimeout(() => setActiveSection("dashboard"), 0);
+      return () => window.clearTimeout(fixTimer);
     }
   }, [allowedSections, activeSection]);
 
@@ -1742,6 +1776,33 @@ export default function AdminPage() {
     const baseRole: AdminRole = normalizeAdminRole(empRole);
     const mergedPerms = mergePermissionsWithSecondaryRoles(baseRole, empSecondaryRoles, empPerms);
 
+    // منع تكرار الكود الوظيفي أو اسم المستخدم (مع تجاهل حالة الأحرف).
+    const duplicateCode = staffUsers.find(
+      (u) => u.employeeCode.toUpperCase() === cleanCode && u.id !== editingStaffId
+    );
+    if (duplicateCode) {
+      showToast(`الكود الوظيفي ${cleanCode} مستخدم بالفعل للموظف: ${duplicateCode.name}.`);
+      return;
+    }
+    const cleanUsername = empUsername.trim().toLowerCase();
+    const duplicateUsername = staffUsers.find(
+      (u) => u.username.trim().toLowerCase() === cleanUsername && u.id !== editingStaffId
+    );
+    if (duplicateUsername) {
+      showToast(`اسم المستخدم "${empUsername.trim()}" مستخدم بالفعل. اختر اسماً آخر.`);
+      return;
+    }
+
+    const previousCode = editingStaffId
+      ? staffUsers.find((u) => u.id === editingStaffId)?.employeeCode.toUpperCase()
+      : undefined;
+
+    // عند الإضافة: كلمة المرور مطلوبة بحد أدنى 3 أحرف بدل الرجوع الصامت إلى 123.
+    if (!editingStaffId && empPassword.trim().length < 3) {
+      showToast("كلمة المرور مطلوبة ويجب أن تكون 3 أحرف على الأقل.");
+      return;
+    }
+
     let nextUsers: StaffUser[];
     if (editingStaffId) {
       nextUsers = staffUsers.map((u) =>
@@ -1788,6 +1849,10 @@ export default function AdminPage() {
       branchId: empBranchId,
       commissionRate: Math.max(0, Math.min(100, Number(empCommissionRate) || 0)),
     });
+    if (previousCode && previousCode !== cleanCode) {
+      // عند تغيير الكود الوظيفي: نحذف ميتا الكود القديم حتى لا تبقى بيانات يتيمة.
+      deleteStaffMeta(previousCode);
+    }
     resetStaffForm();
     reloadAllData();
     showToast("تم حفظ بيانات الموظف.");
@@ -2109,6 +2174,15 @@ export default function AdminPage() {
                 </button>
               );
             })}
+            {canDesign && (
+              <Link
+                href="/designer"
+                className="mt-1.5 flex w-full items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm font-bold text-emerald-300 transition hover:bg-emerald-500/20"
+              >
+                <span>لوحة المصمم</span>
+                <span className="text-[11px]">↗</span>
+              </Link>
+            )}
           </nav>
         </aside>
 
@@ -2134,6 +2208,12 @@ export default function AdminPage() {
                   onApplyOverride={handleApplyUserOverride}
                   onRemoveOverride={handleRemoveUserOverride}
                 />
+              )}
+
+              {isGM && <TargetBoard monthKey={selectedMonthKey} />}
+
+              {currentUser?.role === "sales" && (
+                <SalesMotivationCard role="sales" code={currentUser.employeeCode} monthKey={selectedMonthKey} />
               )}
 
               <div className="rounded-2xl border border-white/10 bg-[#12141a] p-6">
@@ -2477,6 +2557,40 @@ export default function AdminPage() {
                       <label className="cursor-pointer rounded-lg border border-white/20 px-3 py-1.5 text-xs font-bold text-white">رفع ملف خط<input type="file" accept=".ttf,.otf,.woff,.woff2" onChange={handleUploadLocalFont} className="hidden" /></label>
                     </div>
 
+                    <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3">
+                      <p className="text-xs font-extrabold text-white">بيانات التواصل (تظهر في صفحة الصيانة وأزرار الطلب)</p>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={draftDesignExt.whatsappNumber}
+                          onChange={(e) => setDraftDesignExt({ ...draftDesignExt, whatsappNumber: e.target.value })}
+                          placeholder="رقم واتساب بالكود الدولي (مثال: 201234567890)"
+                          className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-xs text-white"
+                        />
+                        <input
+                          type="email"
+                          value={draftDesignExt.contactEmail}
+                          onChange={(e) => setDraftDesignExt({ ...draftDesignExt, contactEmail: e.target.value })}
+                          placeholder="البريد الإلكتروني"
+                          className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-xs text-white"
+                        />
+                        <input
+                          type="url"
+                          value={draftDesignExt.instagramUrl}
+                          onChange={(e) => setDraftDesignExt({ ...draftDesignExt, instagramUrl: e.target.value })}
+                          placeholder="رابط إنستجرام"
+                          className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-xs text-white"
+                        />
+                        <input
+                          type="url"
+                          value={draftDesignExt.tiktokUrl}
+                          onChange={(e) => setDraftDesignExt({ ...draftDesignExt, tiktokUrl: e.target.value })}
+                          placeholder="رابط تيك توك"
+                          className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-xs text-white"
+                        />
+                      </div>
+                    </div>
+
                     <button type="submit" className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">تأكيد التطبيق</button>
                   </form>
 
@@ -2550,6 +2664,28 @@ export default function AdminPage() {
                         <input type="password" value={empPassword} onChange={(e) => setEmpPassword(e.target.value)} placeholder={editingStaffId ? "اتركه فارغاً للإبقاء على الحالي" : "الباسورد الافتراضي (123)"} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                         <select value={empRole} onChange={(e) => { const r = e.target.value as ExtendedRoleKey; setEmpRole(r); setEmpPerms(buildPermissionsForExtendedRole(r, getPermissionsForRole(r), empSecondaryRoles)); }} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{ALL_EXTENDED_ROLES.map((r) => <option key={r} value={r}>{EXTENDED_ROLE_LABELS[r]}</option>)}</select>
                         <select value={empBranchId} onChange={(e) => setEmpBranchId(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>
+                      </div>
+                      <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3">
+                        <p className="text-xs font-bold text-zinc-400">أدوار إضافية (تُمنح فوق الدور الأساسي) — دور «المصمم» يمنح الوصول إلى لوحة المصمم</p>
+                        <div className="flex flex-wrap gap-2">
+                          {ALL_EXTENDED_ROLES.filter((r) => r !== empRole).map((r) => {
+                            const picked = empSecondaryRoles.includes(r);
+                            return (
+                              <button
+                                key={r}
+                                type="button"
+                                onClick={() => {
+                                  const next = picked ? empSecondaryRoles.filter((x) => x !== r) : [...empSecondaryRoles, r];
+                                  setEmpSecondaryRoles(next);
+                                  setEmpPerms(buildPermissionsForExtendedRole(empRole, getPermissionsForRole(empRole), next));
+                                }}
+                                className={`rounded-full px-3.5 py-1.5 text-[11px] font-bold transition ${picked ? "bg-emerald-500 text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300 hover:border-white/30"}`}
+                              >
+                                {EXTENDED_ROLE_LABELS[r]}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-300">
                         <label className="flex items-center gap-2"><input type="checkbox" checked={empActive} onChange={(e) => setEmpActive(e.target.checked)} /><span>نشط</span></label>
@@ -2647,6 +2783,7 @@ export default function AdminPage() {
                       <>
                         <select value={purgeRange} onChange={(e) => setPurgeRange(e.target.value as AuditPurgeRange)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">
                           <option value="day">يوم</option>
+                          <option value="week">أسبوع</option>
                           <option value="month">شهر</option>
                           <option value="year">سنة</option>
                           <option value="all">الكل</option>

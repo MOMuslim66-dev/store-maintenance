@@ -4,6 +4,10 @@ import {
   Tajawal,
   Almarai,
   IBM_Plex_Sans_Arabic,
+  Amiri,
+  Changa,
+  Poppins,
+  Inter,
   Geist,
   Geist_Mono,
 } from "next/font/google";
@@ -34,6 +38,30 @@ const ibmPlexArabic = IBM_Plex_Sans_Arabic({
   weight: ["400", "500", "600", "700"],
 });
 
+const amiri = Amiri({
+  variable: "--font-amiri",
+  subsets: ["arabic", "latin"],
+  weight: ["400", "700"],
+});
+
+const changa = Changa({
+  variable: "--font-changa",
+  subsets: ["arabic", "latin"],
+  weight: ["400", "600", "700", "800"],
+});
+
+const poppins = Poppins({
+  variable: "--font-poppins",
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+});
+
+const inter = Inter({
+  variable: "--font-inter",
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+});
+
 const geistSans = Geist({
   variable: "--font-geist-sans",
   subsets: ["latin"],
@@ -56,7 +84,7 @@ export default function RootLayout({
     <html
       lang="ar"
       dir="rtl"
-      className={`${cairo.variable} ${tajawal.variable} ${almarai.variable} ${ibmPlexArabic.variable} ${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${cairo.variable} ${tajawal.variable} ${almarai.variable} ${ibmPlexArabic.variable} ${amiri.variable} ${changa.variable} ${poppins.variable} ${inter.variable} ${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-[#0b0c10] text-zinc-100">
         {children}
