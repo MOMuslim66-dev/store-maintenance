@@ -89,7 +89,14 @@ export interface InventorySheetItem {
   category: string;
   image: string;
   minStock: number;
+  bufferStock?: number;
   updatedAt: string;
+}
+
+export interface SheetProtectionWarning {
+  itemName: string;
+  type: "price_jump" | "zero_stock" | "low_buffer";
+  detail: string;
 }
 
 export interface PendingSheetDraft {
@@ -100,6 +107,8 @@ export interface PendingSheetDraft {
   uploadedByCode: string;
   uploadedByName: string;
   createdAt: string;
+  deltaHash?: string;
+  warnings?: SheetProtectionWarning[];
   diffs: string[];
   items: InventorySheetItem[];
 }
@@ -137,6 +146,7 @@ const BRANDING_LAYOUT_STORAGE_KEY = "bebo_masr_branding_layout_v1";
 const SPARE_CUSTODY_STORAGE_KEY = "bebo_masr_spare_custody_v1";
 const SPARE_PARTS_INVENTORY_KEY = "bebo_masr_spare_inventory_v1";
 const ACCESSORIES_INVENTORY_KEY = "bebo_masr_acc_inventory_v1";
+const TOOLS_INVENTORY_KEY = "bebo_masr_tools_inventory_v1";
 const PENDING_DRAFTS_STORAGE_KEY = "bebo_masr_pending_drafts_v1";
 const STOCK_TRANSFERS_STORAGE_KEY = "bebo_masr_stock_transfers_v1";
 const SALES_LEDGER_STORAGE_KEY = "bebo_masr_sales_ledger_v1";
@@ -318,6 +328,15 @@ export function saveAccessoriesInventory(list: InventorySheetItem[]): void {
   writeStorageJson(ACCESSORIES_INVENTORY_KEY, list, "inventory-updated");
 }
 
+export function getToolsInventory(): InventorySheetItem[] {
+  const list = readStorageJson<InventorySheetItem[]>(TOOLS_INVENTORY_KEY, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function saveToolsInventory(list: InventorySheetItem[]): void {
+  writeStorageJson(TOOLS_INVENTORY_KEY, list, "inventory-updated");
+}
+
 export function getPendingSheetDrafts(): PendingSheetDraft[] {
   const list = readStorageJson<PendingSheetDraft[]>(PENDING_DRAFTS_STORAGE_KEY, []);
   return Array.isArray(list) ? list : [];
@@ -464,6 +483,7 @@ export function parseSheetToInventory(
     const category = (cols[4] || defaultCategory).replace(/^"|"$/g, "");
     const image = (cols[5] || fallbackImage).replace(/^"|"$/g, "");
     const minStock = Math.max(0, Number((cols[6] || "3").replace(/[^0-9.]/g, "")) || 3);
+    const bufferStock = Math.max(0, Number((cols[7] || "1").replace(/[^0-9.]/g, "")) || 1);
 
     if (!name) return;
     parsed.push({
@@ -476,11 +496,65 @@ export function parseSheetToInventory(
       category: category || defaultCategory,
       image: image || fallbackImage,
       minStock,
+      bufferStock,
       updatedAt: nowStr,
     });
   });
 
   return parsed;
+}
+
+export function computeSheetDeltaHash(items: InventorySheetItem[]): string {
+  const sig = items
+    .map((i) => `${i.name.trim().toLowerCase()}:${i.retailPrice}:${i.quantity}`)
+    .sort()
+    .join("|");
+  let hash = 2166136261;
+  for (let i = 0; i < sig.length; i++) {
+    hash ^= sig.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
+}
+
+export function evaluateSheetProtectionWarnings(
+  oldList: InventorySheetItem[],
+  newList: InventorySheetItem[],
+  priceJumpThresholdPct = 40
+): SheetProtectionWarning[] {
+  const oldMap = new Map(oldList.map((i) => [i.name.trim().toLowerCase(), i]));
+  const warnings: SheetProtectionWarning[] = [];
+
+  for (const item of newList) {
+    const prev = oldMap.get(item.name.trim().toLowerCase());
+    if (prev && prev.retailPrice > 0) {
+      const pctChange =
+        (Math.abs(item.retailPrice - prev.retailPrice) / prev.retailPrice) * 100;
+      if (pctChange >= priceJumpThresholdPct) {
+        warnings.push({
+          itemName: item.name,
+          type: "price_jump",
+          detail: `قفزة سعر ${Math.round(pctChange)}% (من ${prev.retailPrice} إلى ${item.retailPrice} ج.م)`,
+        });
+      }
+      if (prev.quantity > 0 && item.quantity === 0) {
+        warnings.push({
+          itemName: item.name,
+          type: "zero_stock",
+          detail: `تصفير الكمية (كانت ${prev.quantity})`,
+        });
+      }
+    }
+    const buffer = item.bufferStock ?? 1;
+    if (item.quantity > 0 && item.quantity <= buffer) {
+      warnings.push({
+        itemName: item.name,
+        type: "low_buffer",
+        detail: `الكمية (${item.quantity}) وصلت لحد الأمان (${buffer})`,
+      });
+    }
+  }
+  return warnings.slice(0, 30);
 }
 
 export function computePriceDiffs(
@@ -514,6 +588,7 @@ export function inventoryToStoreProducts(items: InventorySheetItem[]): Product[]
     minStock: item.minStock,
     category: item.category || "إكسسوارات",
     image: item.image || "",
+    branchId: item.branchId || "ALL",
   }));
 }
 

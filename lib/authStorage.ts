@@ -88,6 +88,7 @@ export interface LeaveRequest {
   reviewedBy?: string;
   reviewedAt?: string;
   reviewNote?: string;
+  quickUnlockOverride?: boolean;
 }
 
 export interface PasswordResetRequest {
@@ -852,6 +853,40 @@ export function returnLeaveToPending(leaveId: string, reviewer: StaffUser, revie
     "إرجاع إجازة للمراجعة",
     target ? `${target.employeeCode} - ${target.leaveType}` : leaveId
   );
+}
+
+export function quickToggleLeaveAccess(
+  leaveId: string,
+  actor: StaffUser,
+  allowQuickAccess: boolean
+): { ok: boolean; message: string } {
+  const list = getLeaveRequests();
+  const target = list.find((l) => l.id === leaveId);
+  if (!target) return { ok: false, message: "الطلب غير موجود." };
+  const isOwner = target.employeeCode.toUpperCase() === actor.employeeCode.toUpperCase();
+  if (!isGeneralManagerUser(actor) && !isOwner) {
+    return { ok: false, message: "غير مسموح بتغيير حالة الفتح السريع لهذا الطلب." };
+  }
+  const next = list.map((l) =>
+    l.id === leaveId
+      ? {
+          ...l,
+          quickUnlockOverride: allowQuickAccess,
+          status: allowQuickAccess ? ("pending" as const) : l.status,
+          updatedAt: new Date().toLocaleString("ar-EG"),
+        }
+      : l
+  );
+  writeJson(LEAVES_KEY, next, "leaves-updated");
+  recordAudit(
+    actor,
+    allowQuickAccess ? "فتح سريع لطلب إجازة" : "قفل سريع لطلب إجازة",
+    `${target.employeeCode} - ${target.leaveType}`
+  );
+  return {
+    ok: true,
+    message: allowQuickAccess ? "تم فتح الطلب وإعادته للمراجعة." : "تم قفل الوصول السريع للطلب.",
+  };
 }
 
 export function getResetRequests(): PasswordResetRequest[] {

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import AdminMediaStudio from "@/components/AdminMediaStudio";
 import {
   AdminPermissions,
   AdminRole,
@@ -58,8 +59,6 @@ import {
 } from "@/lib/ticketsStorage";
 import {
   DEFAULT_BG_IMAGE,
-  FONT_FAMILY_MAP,
-  FONT_SIZE_MAP,
   Product,
   SiteSettings,
   deleteCategory,
@@ -89,6 +88,8 @@ import {
   StockTransferRequest,
   buildPermissionsForExtendedRole,
   computePriceDiffs,
+  computeSheetDeltaHash,
+  evaluateSheetProtectionWarnings,
   getAccessoriesInventory,
   getBrandingLayout,
   getCurrentMonthKey,
@@ -127,7 +128,7 @@ type AdminSection =
   | "audit";
 
 type StoreSubTab = "products" | "categories";
-type SettingsSubTab = "design" | "branding" | "branches";
+type SettingsSubTab = "design" | "media" | "branding" | "branches";
 type UsersSubTab = "employees" | "resets" | "sessions";
 type AuditSubTab = "logs" | "notes";
 
@@ -183,7 +184,9 @@ interface ExtendedDesignSettings {
 const DESIGN_EXT_STORAGE_KEY = "bebo_masr_design_studio_v1";
 const TARGET_RULES_KEY = "bebo_masr_target_commission_rules_v1";
 const SALES_RETURNS_KEY = "bebo_masr_sales_returns_v1";
+const WORK_SESSIONS_KEY = "bebo_masr_work_sessions_v1";
 const SESSION_HEARTBEAT_KEY = "bebo_masr_session_heartbeat_v1";
+const COLUMN_MAPPINGS_KEY = "bebo_masr_sheet_column_mappings_v1";
 const GRACE_PERIOD_MS = 10 * 60 * 1000;
 
 const DEFAULT_DESIGN_EXT: ExtendedDesignSettings = {
@@ -216,6 +219,73 @@ const DEFAULT_TARGET_RULES: {
   sales: { defaultRate: 5, minTarget: 20, overrides: {} },
   technicians: { defaultRate: 8, minTarget: 15, overrides: {} },
 };
+
+const FALLBACK_IMAGE =
+  "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=900&q=80";
+
+const STATUS_OPTIONS = [
+  "قيد الفحص",
+  "قيد الإصلاح",
+  "بانتظار قطعة غيار",
+  "جاهز للاستلام",
+  "تم التسليم",
+];
+
+const ALL_EXTENDED_ROLES: ExtendedRoleKey[] = [
+  "general_manager",
+  "branch_manager",
+  "maintenance_supervisor",
+  "warehouse_keeper",
+  "sales",
+  "website_coordinator",
+];
+
+const PERMISSION_LABELS: { key: keyof AdminPermissions; label: string }[] = [
+  { key: "canManageSettings", label: "الهوية والإعدادات" },
+  { key: "canManageStore", label: "المنتجات والأقسام" },
+  { key: "canManageTickets", label: "تذاكر الصيانة" },
+  { key: "canManageUsers", label: "الموظفون والصلاحيات" },
+  { key: "canViewAuditLog", label: "سجل النشاط" },
+  { key: "canManageSales", label: "المبيعات والعمولات" },
+  { key: "canManageWarehouse", label: "المخازن والشيتات" },
+  { key: "canManageBranch", label: "إدارة الفروع" },
+];
+
+const PERMISSION_TO_SECTION: Record<keyof AdminPermissions, AdminSection> = {
+  canManageSettings: "settings",
+  canManageStore: "store",
+  canManageTickets: "tickets",
+  canManageUsers: "users",
+  canViewAuditLog: "audit",
+  canManageSales: "sales",
+  canManageWarehouse: "warehouse",
+  canManageBranch: "settings",
+};
+
+function isSafeMediaUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith("/")) return true;
+  if (trimmed.startsWith("data:image/") && !trimmed.includes("svg+xml")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function isSafeFontUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith("data:font/")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 function safeReadJson<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
@@ -257,12 +327,9 @@ function saveDesignExt(data: ExtendedDesignSettings): void {
 function buildCustomFontsCss(fonts: CustomFontAsset[]): string {
   return fonts
     .map((f) => {
-      const safeFamily = f.name.replace(/['"]/g, "").trim();
-      if (!safeFamily || !f.urlOrData) return "";
-      if (f.source === "online" && /fonts\.googleapis\.com|@font-face/i.test(f.urlOrData)) {
-        return "";
-      }
-      return `@font-face { font-family: '${safeFamily}'; src: url('${f.urlOrData}'); font-display: swap; }`;
+      const safeFamily = f.name.replace(/[^a-zA-Z0-9\u0600-\u06FF _-]/g, "").trim();
+      if (!safeFamily || !isSafeFontUrl(f.urlOrData)) return "";
+      return `@font-face { font-family: '${safeFamily}'; src: url('${encodeURI(f.urlOrData)}'); font-display: swap; }`;
     })
     .filter(Boolean)
     .join("\n");
@@ -331,14 +398,13 @@ function buildCommissionSummaryBySeller(
     const rate = ov?.rate ?? rule.defaultRate;
     const reachedTarget = data.count >= target;
     const confirmedComm = reachedTarget ? Math.round((data.confirmedSales * rate) / 100) : 0;
-    const pendingComm = 0;
     return {
       code,
       ...data,
       target,
       reachedTarget,
       confirmedComm,
-      pendingComm,
+      pendingComm: 0,
     };
   });
 }
@@ -446,6 +512,7 @@ function LiveDesignPreview({
 
   const bgFilter = `contrast(${designExt.bgContrast}%) blur(${designExt.bgBlurPx}px)`;
   const dimAlpha = Math.max(0.1, Math.min(0.95, designExt.bgDimness / 100));
+  const previewProducts = sampleProducts.slice(0, 4);
 
   return (
     <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-4">
@@ -514,8 +581,15 @@ function LiveDesignPreview({
             style={{ backgroundColor: designExt.headerStripColor }}
             className="flex items-center justify-between border-b border-white/10 px-4 py-2.5"
           >
-            {designExt.useLogoInsteadOfName && designExt.logoUrl ? (
-              <img src={designExt.logoUrl} alt={siteName} className="h-6 w-auto object-contain" />
+            {designExt.useLogoInsteadOfName && isSafeMediaUrl(designExt.logoUrl) ? (
+              <img
+                src={designExt.logoUrl}
+                alt={siteName}
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+                className="h-6 w-auto object-contain"
+              />
             ) : (
               <span
                 style={{
@@ -541,7 +615,7 @@ function LiveDesignPreview({
 
           {target === "store" ? (
             <div className="grid grid-cols-2 gap-2.5 p-3">
-              {sampleProducts.slice(0, 4).map((p) => (
+              {previewProducts.map((p) => (
                 <div
                   key={p.id}
                   style={{
@@ -551,8 +625,11 @@ function LiveDesignPreview({
                   className="border border-white/10 p-2.5"
                 >
                   <img
-                    src={p.image || ""}
+                    src={isSafeMediaUrl(p.image) ? p.image : FALLBACK_IMAGE}
                     alt={p.name}
+                    onError={(e) => {
+                      e.currentTarget.src = FALLBACK_IMAGE;
+                    }}
                     style={{ height: `${Math.min(productImageHeightPx, 120)}px` }}
                     className="w-full rounded-lg bg-white/5 object-cover"
                   />
@@ -607,48 +684,6 @@ function LiveDesignPreview({
   );
 }
 
-const FALLBACK_IMAGE =
-  "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=900&q=80";
-
-const STATUS_OPTIONS = [
-  "قيد الفحص",
-  "قيد الإصلاح",
-  "بانتظار قطعة غيار",
-  "جاهز للاستلام",
-  "تم التسليم",
-];
-
-const ALL_EXTENDED_ROLES: ExtendedRoleKey[] = [
-  "general_manager",
-  "branch_manager",
-  "maintenance_supervisor",
-  "warehouse_keeper",
-  "sales",
-  "website_coordinator",
-];
-
-const PERMISSION_LABELS: { key: keyof AdminPermissions; label: string }[] = [
-  { key: "canManageSettings", label: "الهوية والإعدادات" },
-  { key: "canManageStore", label: "المنتجات والأقسام" },
-  { key: "canManageTickets", label: "تذاكر الصيانة" },
-  { key: "canManageUsers", label: "الموظفون والصلاحيات" },
-  { key: "canViewAuditLog", label: "سجل النشاط" },
-  { key: "canManageSales", label: "المبيعات والعمولات" },
-  { key: "canManageWarehouse", label: "المخازن والشيتات" },
-  { key: "canManageBranch", label: "إدارة الفروع" },
-];
-
-const PERMISSION_TO_SECTION: Record<keyof AdminPermissions, AdminSection> = {
-  canManageSettings: "settings",
-  canManageStore: "store",
-  canManageTickets: "tickets",
-  canManageUsers: "users",
-  canViewAuditLog: "audit",
-  canManageSales: "sales",
-  canManageWarehouse: "warehouse",
-  canManageBranch: "settings",
-};
-
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
   if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
@@ -701,6 +736,7 @@ export default function AdminPage() {
 
   const toastTimerRef = useRef<number | null>(null);
   const activeSecondsRef = useRef<number>(0);
+  const [sessionMinutesTick, setSessionMinutesTick] = useState(0);
 
   const [isOnline, setIsOnline] = useState(true);
   const [queuedCount, setQueuedCount] = useState(0);
@@ -744,6 +780,7 @@ export default function AdminPage() {
   const [ticketDevice, setTicketDevice] = useState("");
   const [ticketColor, setTicketColor] = useState("");
   const [ticketUsedParts, setTicketUsedParts] = useState("");
+  const [ticketTechCode, setTicketTechCode] = useState("");
   const [ticketSerial, setTicketSerial] = useState("");
   const [ticketWarranty, setTicketWarranty] = useState("30");
   const [ticketCost, setTicketCost] = useState("0");
@@ -774,6 +811,7 @@ export default function AdminPage() {
   const [sheetCsvText, setSheetCsvText] = useState("");
   const [sheetUrl, setSheetUrl] = useState("");
   const [sheetLoading, setSheetLoading] = useState(false);
+  const [columnTemplateName, setColumnTemplateName] = useState("الافتراضي (الاسم,السعر,الجملة,الكمية)");
 
   const [transfers, setTransfers] = useState<StockTransferRequest[]>([]);
   const [trFromBranch, setTrFromBranch] = useState("BR-01");
@@ -803,7 +841,7 @@ export default function AdminPage() {
   const [empName, setEmpName] = useState("");
   const [empJobTitle, setEmpJobTitle] = useState("");
   const [empUsername, setEmpUsername] = useState("");
-  const [empPassword, setEmpPassword] = useState("123");
+  const [empPassword, setEmpPassword] = useState("");
   const [empRole, setEmpRole] = useState<ExtendedRoleKey>("sales");
   const [empSecondaryRoles, setEmpSecondaryRoles] = useState<ExtendedRoleKey[]>([]);
   const [empBranchId, setEmpBranchId] = useState("BR-01");
@@ -954,7 +992,6 @@ export default function AdminPage() {
     };
   }, []);
 
-  // Heartbeat + 10-minute grace period session tracker
   useEffect(() => {
     if (!currentUser || typeof window === "undefined") return;
     const code = currentUser.employeeCode.toUpperCase();
@@ -975,8 +1012,10 @@ export default function AdminPage() {
             `${code} • انقطاع ${Math.round(gap / 60000)} دقيقة`
           );
           activeSecondsRef.current = 0;
+          setSessionMinutesTick(0);
         } else if (reason === "heartbeat") {
           activeSecondsRef.current += Math.round(gap / 1000);
+          setSessionMinutesTick(Math.floor(activeSecondsRef.current / 60));
         }
       }
 
@@ -1121,7 +1160,10 @@ export default function AdminPage() {
   };
 
   const handleAddOnlineFont = () => {
-    if (!fontNameInput.trim() || !fontUrlInput.trim()) return;
+    if (!fontNameInput.trim() || !isSafeFontUrl(fontUrlInput)) {
+      showToast("أدخل اسم خط ورابط HTTPS صالح.");
+      return;
+    }
     const nextFont: CustomFontAsset = {
       id: `font-${Date.now()}`,
       name: fontNameInput.trim(),
@@ -1255,7 +1297,7 @@ export default function AdminPage() {
       wholesalePrice: Number(prodWholesale) || Math.round(priceNum * 0.8),
       quantity: Math.max(0, Number(prodQty) || 0),
       category: prodCategory || categories[0] || "إكسسوارات",
-      image: prodImage.trim() || FALLBACK_IMAGE,
+      image: isSafeMediaUrl(prodImage) ? prodImage.trim() : FALLBACK_IMAGE,
       branchId: prodBranchId || "ALL",
     });
 
@@ -1307,6 +1349,7 @@ export default function AdminPage() {
       branchId: ticketBranchId || "BR-01",
       device: ticketDevice.trim(),
       serialOrImei: ticketSerial.trim() || undefined,
+      technicianCode: ticketTechCode.trim().toUpperCase() || undefined,
       warrantyDays: Math.max(0, Number(ticketWarranty) || 0),
       repairCost: Math.max(0, Number(ticketCost) || 0),
       status: ticketStatus,
@@ -1330,6 +1373,7 @@ export default function AdminPage() {
     setTicketBranchId(t.branchId || "BR-01");
     setTicketDevice(t.device);
     setTicketSerial(t.serialOrImei || "");
+    setTicketTechCode(t.technicianCode || "");
     setTicketWarranty(String(t.warrantyDays ?? 30));
     setTicketCost(String(t.repairCost ?? 0));
     setTicketStatus(t.status);
@@ -1383,7 +1427,6 @@ export default function AdminPage() {
         ? {
             ...c,
             status,
-            note: returnReasonInput.trim() || c.note,
             updatedAt: new Date().toLocaleString("ar-EG"),
           }
         : c
@@ -1466,6 +1509,8 @@ export default function AdminPage() {
     }
     const existing = sheetTarget === "spare_parts" ? spareInventory : accInventory;
     const diffs = computePriceDiffs(existing, parsed);
+    const warnings = evaluateSheetProtectionWarnings(existing, parsed);
+    const deltaHash = computeSheetDeltaHash(parsed);
     const draft: PendingSheetDraft = {
       id: `drf-${Date.now()}`,
       branchId: activeBranchFilter === "ALL" ? "BR-01" : activeBranchFilter,
@@ -1474,18 +1519,29 @@ export default function AdminPage() {
       uploadedByCode: currentUser.employeeCode,
       uploadedByName: currentUser.name,
       createdAt: new Date().toLocaleString("ar-EG"),
+      deltaHash,
+      warnings,
       diffs,
       items: parsed.map((it) => ({ ...it, category: defaultCat })),
     };
     savePendingSheetDrafts([draft, ...pendingDrafts]);
+    if (typeof window !== "undefined" && columnTemplateName.trim()) {
+      const maps = safeReadJson<Record<string, string>>(COLUMN_MAPPINGS_KEY, {});
+      maps[sheetTarget] = columnTemplateName.trim();
+      window.localStorage.setItem(COLUMN_MAPPINGS_KEY, JSON.stringify(maps));
+    }
     setSheetCsvText("");
     recordAudit(
       currentUser,
       "رفع شيت جرد كمسودة",
-      `${parsed.length} صنف (${sheetTarget})`
+      `${parsed.length} صنف (${sheetTarget}) • hash:${deltaHash}`
     );
     reloadAllData();
-    showToast("تم حفظ الشيت كمسودة وإرساله للاعتماد.");
+    showToast(
+      warnings.length > 0
+        ? `تم حفظ المسودة مع ${warnings.length} تحذير حماية.`
+        : "تم حفظ الشيت كمسودة وإرساله للاعتماد."
+    );
   };
 
   const handleFetchGoogleSheetCsv = async () => {
@@ -1629,7 +1685,7 @@ export default function AdminPage() {
     setEmpName("");
     setEmpJobTitle("");
     setEmpUsername("");
-    setEmpPassword("123");
+    setEmpPassword("");
     setEmpRole("sales");
     setEmpSecondaryRoles([]);
     setEmpBranchId("BR-01");
@@ -1648,7 +1704,7 @@ export default function AdminPage() {
     setEmpName(u.name);
     setEmpJobTitle(u.jobTitle || EXTENDED_ROLE_LABELS[roleKey]);
     setEmpUsername(u.username);
-    setEmpPassword(u.password);
+    setEmpPassword("");
     setEmpRole(roleKey);
     setEmpSecondaryRoles(secondary);
     setEmpBranchId(meta?.branchId || u.branchId || "BR-01");
@@ -1735,7 +1791,8 @@ export default function AdminPage() {
       });
       saveSpareCustodyList(nextCustody);
       if (purgeSessionsOnDelete && typeof window !== "undefined") {
-        window.localStorage.setItem("bebo_masr_work_sessions_v1", JSON.stringify(nextSessions));
+        window.localStorage.setItem(WORK_SESSIONS_KEY, JSON.stringify(nextSessions));
+        window.dispatchEvent(new Event("sessions-updated"));
       }
       if (auditUserFilter === u.employeeCode.toUpperCase()) setAuditUserFilter("ALL");
       recordAudit(currentUser, "أرشفة وحذف يوزر (مع حفظ الكود التاريخي)", `${u.employeeCode} - ${u.name}`);
@@ -1831,7 +1888,8 @@ export default function AdminPage() {
   const handlePurgeSessionsMonthly = () => {
     if (!currentUser || !isGM || !sessionPurgeMonth || typeof window === "undefined") return;
     const kept = workSessions.filter((s) => !(s.loginAt || "").startsWith(sessionPurgeMonth));
-    window.localStorage.setItem("bebo_masr_work_sessions_v1", JSON.stringify(kept));
+    window.localStorage.setItem(WORK_SESSIONS_KEY, JSON.stringify(kept));
+    window.dispatchEvent(new Event("sessions-updated"));
     recordAudit(currentUser, "مسح سجل الدخول والخروج الشهري", sessionPurgeMonth);
     reloadAllData();
     showToast(`تم مسح سجل الدخول والخروج لشهر ${sessionPurgeMonth}.`);
@@ -2027,7 +2085,6 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* Fixed Admin Header (isolated from coordinator theme) */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0b0c10]/95 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
@@ -2099,7 +2156,7 @@ export default function AdminPage() {
                 <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">المنتجات</p><p className="mt-2 text-3xl font-black text-white">{products.filter((p) => matchesBranch(p.branchId)).length}</p></div>
                 <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">تذاكر الصيانة</p><p className="mt-2 text-3xl font-black text-white">{filteredTickets.length}</p></div>
                 <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">مرتجعات بانتظار المخزن</p><p className="mt-2 text-3xl font-black text-amber-300">{pendingReturnsCount}</p></div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">الوقت النشط (جلسة)</p><p className="mt-2 text-3xl font-black text-emerald-300">{Math.floor(activeSecondsRef.current / 60)} د</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">الوقت النشط (جلسة)</p><p className="mt-2 text-3xl font-black text-emerald-300">{sessionMinutesTick} د</p></div>
               </div>
 
               {isGM && (
@@ -2164,7 +2221,7 @@ export default function AdminPage() {
                     {products.filter((p) => matchesBranch(p.branchId)).map((p) => (
                       <div key={p.id} className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#12141a] p-4">
                         <div>
-                          <img src={p.image || FALLBACK_IMAGE} alt={p.name} onError={(e) => { e.currentTarget.src = FALLBACK_IMAGE; }} className="h-36 w-full rounded-xl object-cover" />
+                          <img src={isSafeMediaUrl(p.image) ? p.image : FALLBACK_IMAGE} alt={p.name} onError={(e) => { e.currentTarget.src = FALLBACK_IMAGE; }} className="h-36 w-full rounded-xl object-cover" />
                           <p className="mt-3 text-xs text-zinc-400">{p.category}</p>
                           <h3 className="text-base font-extrabold text-white">{p.name}</h3>
                           <p className="mt-1 text-sm font-bold text-zinc-200">{p.price} ج.م</p>
@@ -2207,11 +2264,12 @@ export default function AdminPage() {
               <form onSubmit={handleTicketSubmit} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-2 lg:grid-cols-3">
                 <input type="text" value={ticketId} onChange={(e) => setTicketId(e.target.value)} placeholder="كود التذكرة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                 <input type="text" value={ticketDevice} onChange={(e) => setTicketDevice(e.target.value)} placeholder="نوع الجهاز" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                <input type="text" value={ticketTechCode} onChange={(e) => setTicketTechCode(e.target.value)} placeholder="كود الفني المميز (مثال: EMP-003)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                 <input type="text" value={ticketColor} onChange={(e) => setTicketColor(e.target.value)} placeholder="لون الجهاز" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                 <input type="text" value={ticketUsedParts} onChange={(e) => setTicketUsedParts(e.target.value)} placeholder="القطع المستخدمة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                 <input type="number" value={ticketCost} onChange={(e) => setTicketCost(e.target.value)} placeholder="التكلفة (ج.م)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                 <select value={ticketStatus} onChange={(e) => setTicketStatus(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}</select>
-                <input type="text" value={ticketNote} onChange={(e) => setTicketNote(e.target.value)} placeholder="ملاحظات الصيانة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white sm:col-span-2 lg:col-span-3" />
+                <input type="text" value={ticketNote} onChange={(e) => setTicketNote(e.target.value)} placeholder="ملاحظات الصيانة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white sm:col-span-2" />
                 <button type="submit" className="w-fit rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">حفظ التذكرة</button>
               </form>
 
@@ -2221,7 +2279,7 @@ export default function AdminPage() {
                   <div key={t.id} className="space-y-2.5 rounded-xl border border-white/10 bg-[#0b0c10] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <p className="font-mono text-xs text-zinc-400">#{t.id}</p>
+                        <p className="font-mono text-xs text-zinc-400">#{t.id} {t.technicianCode ? `• فني: ${t.technicianCode}` : ""}</p>
                         <p className="text-sm font-extrabold text-white">{t.device}</p>
                         <p className="text-xs text-zinc-400">{t.note}</p>
                       </div>
@@ -2262,7 +2320,6 @@ export default function AdminPage() {
 
           {activeSection === "warehouse" && (effectivePermissions.canManageWarehouse || isGM) && (
             <section className="space-y-6">
-              {/* Consolidated Returns Box for Warehouse Keeper */}
               <div className="space-y-3 rounded-2xl border border-amber-500/35 bg-[#12141a] p-5">
                 <h2 className="text-base font-extrabold text-amber-300">إشعارات مرتجعات المخزن (السيلز + الصيانة)</h2>
                 {pendingCustodyReturns.map((c) => (
@@ -2292,6 +2349,7 @@ export default function AdminPage() {
                     <option value="merge">دمج</option>
                     <option value="replace">استبدال</option>
                   </select>
+                  <input type="text" value={columnTemplateName} onChange={(e) => setColumnTemplateName(e.target.value)} placeholder="قالب مطابقة الأعمدة" className="min-w-[200px] flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
                 </div>
                 <div className="flex gap-2">
                   <input type="text" value={sheetUrl} onChange={(e) => setSheetUrl(e.target.value)} placeholder="رابط Google Sheets CSV" className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
@@ -2305,13 +2363,18 @@ export default function AdminPage() {
                 <div className="space-y-3 rounded-2xl border border-amber-500/30 bg-[#12141a] p-5">
                   <h3 className="text-base font-extrabold text-amber-300">مسودات بانتظار الاعتماد ({pendingDrafts.length})</h3>
                   {pendingDrafts.map((d) => (
-                    <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
-                      <span className="font-bold text-white">{d.items.length} صنف • {d.uploadedByName} ({d.createdAt})</span>
-                      {isGM && (
-                        <div className="flex gap-2">
-                          <button type="button" onClick={() => handleApproveDraft(d)} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">اعتماد</button>
-                          <button type="button" onClick={() => handleRejectDraft(d.id)} className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300">رفض</button>
-                        </div>
+                    <div key={d.id} className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-white">{d.items.length} صنف • {d.uploadedByName} ({d.createdAt}) {d.deltaHash ? `• #${d.deltaHash}` : ""}</span>
+                        {isGM && (
+                          <div className="flex gap-2">
+                            <button type="button" onClick={() => handleApproveDraft(d)} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">اعتماد</button>
+                            <button type="button" onClick={() => handleRejectDraft(d.id)} className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300">رفض</button>
+                          </div>
+                        )}
+                      </div>
+                      {d.warnings && d.warnings.length > 0 && (
+                        <p className="text-amber-300">تحذيرات حماية: {d.warnings.map((w) => `${w.itemName} (${w.detail})`).join(" | ")}</p>
                       )}
                     </div>
                   ))}
@@ -2350,7 +2413,6 @@ export default function AdminPage() {
                 <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><label className="text-xs text-zinc-400">الشهر</label><input type="month" value={selectedMonthKey} onChange={(e) => setSelectedMonthKey(e.target.value)} className="mt-2 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-sm text-white" /></div>
               </div>
 
-              {/* Read-only stock lookup for Sales */}
               <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-5">
                 <h3 className="text-sm font-extrabold text-white">بحث في المتاح (للقراءة فقط)</h3>
                 <input type="text" value={salesStockSearch} onChange={(e) => setSalesStockSearch(e.target.value)} placeholder="ابحث عن قطعة غيار أو كابل أو إكسسوار..." className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2 text-xs text-white" />
@@ -2358,13 +2420,12 @@ export default function AdminPage() {
                   {salesReadOnlyStock.slice(0, 9).map((it) => (
                     <div key={it.id} className="rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
                       <p className="font-bold text-white">{it.name}</p>
-                      <p className="text-zinc-400">{it.category} • متاح: {it.quantity} • {it.price} ج.م</p>
+                      <p className="text-zinc-400">{it.category} • متاح: {it.quantity} • {it.retailPrice} ج.م</p>
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* Confirm sale with invoice number (no "open" status) */}
               <form onSubmit={handleAddSale} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-5">
                 <input type="text" value={saleItemName} onChange={(e) => setSaleItemName(e.target.value)} placeholder="اسم الصنف" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
                 <input type="text" value={saleInvoiceNo} onChange={(e) => setSaleInvoiceNo(e.target.value)} placeholder="رقم الفاتورة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
@@ -2373,7 +2434,6 @@ export default function AdminPage() {
                 <button type="submit" className="rounded-xl bg-white px-4 py-2.5 text-xs font-black text-zinc-950">تأكيد بيع</button>
               </form>
 
-              {/* Register sales return */}
               <form onSubmit={handleAddSalesReturn} className="grid grid-cols-1 gap-2.5 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-5">
                 <input type="text" value={retInvoiceInput} onChange={(e) => setRetInvoiceInput(e.target.value)} placeholder="رقم فاتورة المرتجع" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
                 <input type="text" value={retItemInput} onChange={(e) => setRetItemInput(e.target.value)} placeholder="الصنف المرتجع" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
@@ -2406,11 +2466,16 @@ export default function AdminPage() {
                 {effectivePermissions.canManageSettings && (
                   <>
                     <button type="button" onClick={() => setSettingsSubTab("design")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "design" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>استوديو المنسق (متجر / صيانة)</button>
+                    <button type="button" onClick={() => setSettingsSubTab("media")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "media" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>Intro والتنبيهات واللوجو</button>
                     <button type="button" onClick={() => setSettingsSubTab("branding")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "branding" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الخلفية والأبعاد</button>
                   </>
                 )}
                 {isGM && <button type="button" onClick={() => setSettingsSubTab("branches")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "branches" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الفروع</button>}
               </div>
+
+              {settingsSubTab === "media" && effectivePermissions.canManageSettings && (
+                <AdminMediaStudio />
+              )}
 
               {settingsSubTab === "design" && effectivePermissions.canManageSettings && (
                 <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1.05fr_0.95fr]">
@@ -2456,7 +2521,7 @@ export default function AdminPage() {
 
                     <div className="flex flex-wrap gap-2">
                       <input type="text" value={fontNameInput} onChange={(e) => setFontNameInput(e.target.value)} placeholder="اسم الخط" className="rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs text-white" />
-                      <input type="text" value={fontUrlInput} onChange={(e) => setFontUrlInput(e.target.value)} placeholder="رابط خط أونلاين" className="flex-1 rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs text-white" />
+                      <input type="text" value={fontUrlInput} onChange={(e) => setFontUrlInput(e.target.value)} placeholder="رابط خط أونلاين (HTTPS)" className="flex-1 rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs text-white" />
                       <button type="button" onClick={handleAddOnlineFont} className="rounded-lg bg-white px-3 py-1.5 text-xs font-black text-zinc-950">إضافة</button>
                       <label className="cursor-pointer rounded-lg border border-white/20 px-3 py-1.5 text-xs font-bold text-white">رفع ملف خط<input type="file" accept=".ttf,.otf,.woff,.woff2" onChange={handleUploadLocalFont} className="hidden" /></label>
                     </div>
@@ -2531,7 +2596,7 @@ export default function AdminPage() {
                         <input type="text" value={empCode} onChange={(e) => setEmpCode(e.target.value)} placeholder="الكود (مثال: S1 أو A1)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                         <input type="text" value={empName} onChange={(e) => setEmpName(e.target.value)} placeholder="الاسم" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                         <input type="text" value={empUsername} onChange={(e) => setEmpUsername(e.target.value)} placeholder="اسم المستخدم" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
-                        <input type="text" value={empPassword} onChange={(e) => setEmpPassword(e.target.value)} placeholder="الباسورد الافتراضي (123)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                        <input type="password" value={empPassword} onChange={(e) => setEmpPassword(e.target.value)} placeholder={editingStaffId ? "اتركه فارغاً للإبقاء على الحالي" : "الباسورد الافتراضي (123)"} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                         <select value={empRole} onChange={(e) => { const r = e.target.value as ExtendedRoleKey; setEmpRole(r); setEmpPerms(buildPermissionsForExtendedRole(r, getPermissionsForRole(r), empSecondaryRoles)); }} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{ALL_EXTENDED_ROLES.map((r) => <option key={r} value={r}>{EXTENDED_ROLE_LABELS[r]}</option>)}</select>
                         <select value={empBranchId} onChange={(e) => setEmpBranchId(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>
                       </div>
@@ -2573,7 +2638,7 @@ export default function AdminPage() {
                       <span>{r.employeeCode} ({r.username}) — {r.status}</span>
                       {r.status === "pending" && isGM && (
                         <div className="flex gap-2">
-                          <input type="text" value={resetPasswordsMap[r.id] || ""} onChange={(e) => setResetPasswordsMap((prev) => ({ ...prev, [r.id]: e.target.value }))} placeholder="باسورد جديد" className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-white" />
+                          <input type="password" value={resetPasswordsMap[r.id] || ""} onChange={(e) => setResetPasswordsMap((prev) => ({ ...prev, [r.id]: e.target.value }))} placeholder="باسورد جديد" className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-white" />
                           <button type="button" onClick={() => handleResolveReset(r.id)} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">تعيين</button>
                           <button type="button" onClick={() => handleRejectReset(r.id)} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-rose-300">رفض</button>
                         </div>

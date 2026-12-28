@@ -8,11 +8,33 @@ export interface SiteSettings {
   fontSize: FontSizeKey;
 }
 
+export interface IntroConfig {
+  enabled: boolean;
+  target: "store" | "maintenance" | "both";
+  title: string;
+  subtitle: string;
+  ctaLabel: string;
+  mediaUrl: string;
+  durationMs: number;
+  showOncePerSession: boolean;
+}
+
+export interface AnnouncementConfig {
+  enabled: boolean;
+  text: string;
+  speedSeconds: number;
+  bgColor: string;
+  textColor: string;
+  blinkColors: boolean;
+}
+
 export interface Product {
   id: number;
   name: string;
   price: number;
   wholesalePrice?: number;
+  discountPercent?: number;
+  discountPrice?: number;
   quantity?: number;
   minStock?: number;
   category: string;
@@ -81,6 +103,8 @@ export const FONT_SIZE_MAP: Record<FontSizeKey, string> = {
 const SETTINGS_KEY = "bebo_masr_site_settings_v1";
 const PRODUCTS_KEY = "bebo_masr_products_v1";
 const CATEGORIES_KEY = "bebo_masr_categories_v1";
+const INTRO_KEY = "bebo_masr_intro_config_v1";
+const ANNOUNCEMENT_KEY = "bebo_masr_announcement_config_v1";
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   siteName: "BEBO MASR",
@@ -89,8 +113,46 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   fontSize: "md",
 };
 
+export const DEFAULT_INTRO_CONFIG: IntroConfig = {
+  enabled: false,
+  target: "both",
+  title: "أهلاً بك في BEBO MASR",
+  subtitle: "متجر الإكسسوارات ومركز متابعة الصيانة",
+  ctaLabel: "دخول",
+  mediaUrl: "",
+  durationMs: 2500,
+  showOncePerSession: true,
+};
+
+export const DEFAULT_ANNOUNCEMENT_CONFIG: AnnouncementConfig = {
+  enabled: false,
+  text: "",
+  speedSeconds: 18,
+  bgColor: "#18181b",
+  textColor: "#ffffff",
+  blinkColors: true,
+};
+
 function canUseStorage(): boolean {
   return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+}
+
+export function getEffectiveProductPrice(product: Product): number {
+  if (
+    typeof product.discountPrice === "number" &&
+    product.discountPrice > 0 &&
+    product.discountPrice < product.price
+  ) {
+    return product.discountPrice;
+  }
+  if (
+    typeof product.discountPercent === "number" &&
+    product.discountPercent > 0 &&
+    product.discountPercent < 100
+  ) {
+    return Math.round(product.price * (1 - product.discountPercent / 100));
+  }
+  return product.price;
 }
 
 export function getSiteSettings(): SiteSettings {
@@ -107,6 +169,40 @@ export function getSiteSettings(): SiteSettings {
 export function saveSiteSettings(next: SiteSettings): void {
   if (!canUseStorage()) return;
   window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  window.dispatchEvent(new Event("store-updated"));
+}
+
+export function getIntroConfig(): IntroConfig {
+  if (!canUseStorage()) return DEFAULT_INTRO_CONFIG;
+  try {
+    const raw = window.localStorage.getItem(INTRO_KEY);
+    if (!raw) return DEFAULT_INTRO_CONFIG;
+    return { ...DEFAULT_INTRO_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_INTRO_CONFIG;
+  }
+}
+
+export function saveIntroConfig(next: IntroConfig): void {
+  if (!canUseStorage()) return;
+  window.localStorage.setItem(INTRO_KEY, JSON.stringify(next));
+  window.dispatchEvent(new Event("store-updated"));
+}
+
+export function getAnnouncementConfig(): AnnouncementConfig {
+  if (!canUseStorage()) return DEFAULT_ANNOUNCEMENT_CONFIG;
+  try {
+    const raw = window.localStorage.getItem(ANNOUNCEMENT_KEY);
+    if (!raw) return DEFAULT_ANNOUNCEMENT_CONFIG;
+    return { ...DEFAULT_ANNOUNCEMENT_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_ANNOUNCEMENT_CONFIG;
+  }
+}
+
+export function saveAnnouncementConfig(next: AnnouncementConfig): void {
+  if (!canUseStorage()) return;
+  window.localStorage.setItem(ANNOUNCEMENT_KEY, JSON.stringify(next));
   window.dispatchEvent(new Event("store-updated"));
 }
 

@@ -3,6 +3,7 @@ export interface Ticket {
   branchId?: string;
   device: string;
   serialOrImei?: string;
+  technicianCode?: string;
   warrantyDays?: number;
   repairCost?: number;
   status: string;
@@ -18,6 +19,7 @@ export const INITIAL_TICKETS: Record<string, Ticket> = {
     branchId: "BR-01",
     device: "iPhone 13 Pro",
     serialOrImei: "SN-13P-9024",
+    technicianCode: "EMP-003",
     warrantyDays: 30,
     repairCost: 0,
     status: "قيد الإصلاح",
@@ -29,6 +31,7 @@ export const INITIAL_TICKETS: Record<string, Ticket> = {
     branchId: "BR-01",
     device: "Samsung S23 Ultra",
     serialOrImei: "SN-S23-2050",
+    technicianCode: "EMP-003",
     warrantyDays: 30,
     repairCost: 0,
     status: "جاهز للاستلام",
