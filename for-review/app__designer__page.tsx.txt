@@ -1,7 +1,0 @@
-import { redirect } from "next/navigation";
-
-// هذه الصفحة أصبحت جزءًا من /admin: المصمم يسجّل الدخول من /admin بحسابه
-// العادي، ولوحته تفتح تلقائيًا لأن app/admin/page.tsx بيتعرّف على دوره.
-export default function DesignerRedirect() {
-  redirect("/admin");
-}
