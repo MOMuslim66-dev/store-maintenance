@@ -1,8 +1,8 @@
 // حساب نسبة التارجت للسيلز والفنيين.
 // يقرأ نفس مفاتيح البيانات التي تستخدمها لوحة الإدارة (لا يغيّرها):
-//   bebo_masr_target_commission_rules_v1  (نسب العمولة + الحد الأدنى للتارجت)
-//   bebo_masr_sales_ledger_v1             (سجل المبيعات)
-//   bebo_masr_tickets_v1                  (تذاكر الصيانة)
+// bebo_masr_target_commission_rules_v1 (نسب العمولة + الحد الأدنى للتارجت)
+// bebo_masr_sales_ledger_v1 (سجل المبيعات)
+// bebo_masr_tickets_v1 (تذاكر الصيانة)
 // ويستخدمه: لوحة المدير (TargetBoard) + بطاقة تحفيز السيلز.
 
 import { getSalesLedger, getCurrentMonthKey, getStaffMetaMap } from "@/lib/staffSystem";
@@ -58,7 +58,11 @@ export function getTargetRules(): TargetRules {
   }
 }
 
-export function resolveRuleForCode(rules: TargetRules, role: "sales" | "technicians", code: string): TargetRule {
+export function resolveRuleForCode(
+  rules: TargetRules,
+  role: "sales" | "technicians",
+  code: string
+): TargetRule {
   const base = rules[role];
   const override = base.overrides?.[code.toUpperCase()];
   return {
@@ -125,7 +129,9 @@ export function buildSalesTargetRows(monthKey = getCurrentMonthKey()): TargetRow
 
 export function buildTechnicianTargetRows(monthKey = getCurrentMonthKey()): TargetRow[] {
   const rules = getTargetRules();
-  const tickets = Object.values(getAllTickets()).filter((t) => monthOfTicket(t.updatedAt) === monthKey);
+  const tickets = Object.values(getAllTickets()).filter(
+    (t) => monthOfTicket(t.updatedAt) === monthKey
+  );
   const grouped = new Map<string, { count: number; amount: number }>();
 
   for (const ticket of tickets) {

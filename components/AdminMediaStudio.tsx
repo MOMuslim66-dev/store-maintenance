@@ -9,13 +9,15 @@ import {
   saveAnnouncementConfig,
   saveIntroConfig,
 } from "@/lib/storeStorage";
-import { getOwnerDesignSettings, saveOwnerDesignSettings } from "@/lib/ownerDesign";
+const DESIGN_EXT_KEY = "bebo_masr_design_studio_v1";
+const DESIGN_EXT_EVENT = "design-ext-updated";
 
 /**
  * استوديو الوسائط: يتحكم في الإعدادات الحقيقية التي تقرأها الصفحة العامة:
- * - اللوجو: designExt.logoUrl (نفس مفتاح استوديو التصميم bebo_masr_design_studio_v1)
+ * - اللوجو: designExt.logoUrl (مفتاح تصميم المتجر bebo_masr_design_studio_v1)
  * - شاشة الدخول (Intro): bebo_masr_intro_config_v1
  * - شريط التنبيهات: bebo_masr_announcement_config_v1
+ * ملاحظة: لا يكتب هذا الملف في أي مفتاح خاص بصاحب المشروع (bebo_owner_*).
  */
 export interface MediaStudioConfig {
   logoUrl: string;
@@ -39,10 +41,12 @@ const DEFAULT_MEDIA_CONFIG: MediaStudioConfig = {
   tickerSpeedSec: DEFAULT_ANNOUNCEMENT_CONFIG.speedSeconds,
 };
 
+const MAX_LOGO_FILE_BYTES = 2 * 1024 * 1024;
+
 function isSafeMediaInput(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return true;
-  if (trimmed.startsWith("/")) return true;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
   if (trimmed.startsWith("data:image/") && !trimmed.includes("svg+xml")) return true;
   try {
     const parsed = new URL(trimmed);
@@ -57,7 +61,9 @@ export function loadMediaStudioConfig(): MediaStudioConfig {
   try {
     const intro = getIntroConfig();
     const announcement = getAnnouncementConfig();
-    const design = getOwnerDesignSettings();
+    const design = JSON.parse(
+      window.localStorage.getItem(DESIGN_EXT_KEY) || "{}"
+    ) as { logoUrl?: string };
     return {
       logoUrl: design.logoUrl || "",
       introEnabled: intro.enabled,
@@ -89,6 +95,10 @@ export default function AdminMediaStudio() {
   const handleUploadLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_LOGO_FILE_BYTES) {
+      setSavedNotice("حجم ملف اللوجو أكبر من 2 ميجابايت. اختر ملفًا أصغر.");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const result = typeof reader.result === "string" ? reader.result : "";
@@ -101,7 +111,8 @@ export default function AdminMediaStudio() {
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSafeMediaInput(config.logoUrl)) {
+    const cleanLogo = config.logoUrl.trim();
+    if (!isSafeMediaInput(cleanLogo)) {
       setSavedNotice("رابط اللوجو غير صالح. استخدم https:// أو مساراً محلياً.");
       return;
     }
@@ -123,8 +134,16 @@ export default function AdminMediaStudio() {
         speedSeconds: Math.min(60, Math.max(5, Number(config.tickerSpeedSec) || 18)),
       });
 
-      // دمج اللوجو مع باقي إعدادات التصميم دون المساس بها.
-      saveOwnerDesignSettings({ logoUrl: config.logoUrl.trim() });
+      // دمج اللوجو مع باقي إعدادات تصميم المتجر دون المساس بها،
+      // وبعيدًا تمامًا عن مفاتيح صاحب المشروع (bebo_owner_*).
+      const stored = JSON.parse(
+        window.localStorage.getItem(DESIGN_EXT_KEY) || "{}"
+      ) as Record<string, unknown>;
+      window.localStorage.setItem(
+        DESIGN_EXT_KEY,
+        JSON.stringify({ ...stored, logoUrl: cleanLogo })
+      );
+      window.dispatchEvent(new Event(DESIGN_EXT_EVENT));
     } catch {
       setSavedNotice("تعذر الحفظ بسبب مساحة التخزين.");
       return;
@@ -209,43 +228,42 @@ export default function AdminMediaStudio() {
             type="text"
             value={config.introSubtitle}
             onChange={(e) => setConfig((prev) => ({ ...prev, introSubtitle: e.target.value }))}
-            placeholder="الوصف المختصر"
+            placeholder="العنوان الفرعي"
             className="w-full rounded-xl border border-white/15 bg-[#12141a] px-3 py-2 text-xs text-white outline-none"
           />
-          <label className="block text-xs text-zinc-400">
-            مدة العرض (مللي ثانية)
-            <input
-              type="number"
-              min={400}
-              max={6000}
-              step={100}
-              value={config.introDurationMs}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, introDurationMs: Number(e.target.value) || 1400 }))
-              }
-              className="mt-1 w-full rounded-xl border border-white/15 bg-[#12141a] px-3 py-2 text-xs text-white outline-none"
-            />
-          </label>
+          <input
+            type="number"
+            min={400}
+            max={6000}
+            value={config.introDurationMs}
+            onChange={(e) =>
+              setConfig((prev) => ({ ...prev, introDurationMs: Number(e.target.value) || 1400 }))
+            }
+            className="w-full rounded-xl border border-white/15 bg-[#12141a] px-3 py-2 text-xs text-white outline-none"
+          />
         </div>
       </div>
 
-      <div className="space-y-3 rounded-xl border border-white/10 bg-[#0b0c10] p-4">
-        <label className="flex items-center gap-2 font-bold text-white">
-          <input
-            type="checkbox"
-            checked={config.tickerEnabled}
-            onChange={(e) => setConfig((prev) => ({ ...prev, tickerEnabled: e.target.checked }))}
-          />
-          <span>تفعيل شريط التنبيهات المتحرك</span>
-        </label>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_160px]">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4">
+          <label className="flex items-center gap-2 font-bold text-white">
+            <input
+              type="checkbox"
+              checked={config.tickerEnabled}
+              onChange={(e) => setConfig((prev) => ({ ...prev, tickerEnabled: e.target.checked }))}
+            />
+            <span>تفعيل شريط التنبيهات</span>
+          </label>
           <input
             type="text"
             value={config.tickerText}
             onChange={(e) => setConfig((prev) => ({ ...prev, tickerText: e.target.value }))}
-            placeholder="نص شريط التنبيهات"
+            placeholder="نص التنبيه"
             className="w-full rounded-xl border border-white/15 bg-[#12141a] px-3 py-2 text-xs text-white outline-none"
           />
+        </div>
+        <div className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4">
+          <label className="block text-xs font-bold text-zinc-300">سرعة الشريط (بالثواني)</label>
           <input
             type="number"
             min={5}
@@ -254,7 +272,6 @@ export default function AdminMediaStudio() {
             onChange={(e) =>
               setConfig((prev) => ({ ...prev, tickerSpeedSec: Number(e.target.value) || 18 }))
             }
-            placeholder="السرعة (ثانية)"
             className="w-full rounded-xl border border-white/15 bg-[#12141a] px-3 py-2 text-xs text-white outline-none"
           />
         </div>

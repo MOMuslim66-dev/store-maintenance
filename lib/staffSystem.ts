@@ -210,8 +210,35 @@ const DEFAULT_ROLE_BY_CODE: Record<string, ExtendedRoleKey> = {
   "EMP-010": "designer",
 };
 
+const SAFE_IMAGE_DATA_RE =
+  /^data:image\/(png|jpe?g|webp|gif);base64,[a-zA-Z0-9+/=]+$/i;
+
+function canUseStorage(): boolean {
+  return (
+    typeof window !== "undefined" && typeof window.localStorage !== "undefined"
+  );
+}
+
+function sanitizeImageInput(value: string, fallback: string): string {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed.slice(0, 500);
+  }
+  if (SAFE_IMAGE_DATA_RE.test(trimmed)) return trimmed.slice(0, 1_000_000);
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString().slice(0, 500);
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+
 function readStorageJson<T>(key: string, fallback: T): T {
-  if (typeof window === "undefined") return fallback;
+  if (!canUseStorage()) return fallback;
   try {
     const raw = window.localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : fallback;
@@ -221,9 +248,13 @@ function readStorageJson<T>(key: string, fallback: T): T {
 }
 
 function writeStorageJson(key: string, value: unknown, eventName?: string): void {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(key, JSON.stringify(value));
-  if (eventName) window.dispatchEvent(new Event(eventName));
+  if (!canUseStorage()) return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+    if (eventName) window.dispatchEvent(new Event(eventName));
+  } catch {
+    // تجاهل امتلاء التخزين أو القيود المحلية
+  }
 }
 
 export function getCurrentMonthKey(date = new Date()): string {
@@ -265,6 +296,7 @@ export function resolveRoleKeyForUser(
 
 export function getStaffMetaMap(): Record<string, StaffMeta> {
   const raw = readStorageJson<Record<string, StaffMeta>>(STAFF_META_STORAGE_KEY, {});
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const normalized: Record<string, StaffMeta> = {};
   for (const [code, meta] of Object.entries(raw)) {
     const upper = code.toUpperCase();
@@ -304,8 +336,11 @@ export function getBrandingLayout(): BrandingLayoutConfig {
   const raw = readStorageJson<Partial<BrandingLayoutConfig>>(BRANDING_LAYOUT_STORAGE_KEY, {});
   return {
     ...DEFAULT_BRANDING_LAYOUT,
-    ...raw,
-    categoryStyles: raw.categoryStyles || {},
+    ...(raw && typeof raw === "object" ? raw : {}),
+    categoryStyles:
+      raw && typeof raw.categoryStyles === "object" && !Array.isArray(raw.categoryStyles)
+        ? raw.categoryStyles
+        : {},
   };
 }
 
@@ -365,6 +400,41 @@ export function getStockTransfers(): StockTransferRequest[] {
 
 export function saveStockTransfers(list: StockTransferRequest[]): void {
   writeStorageJson(STOCK_TRANSFERS_STORAGE_KEY, list.slice(0, 200), "inventory-updated");
+}
+
+export function createDesignerDrawRequest(params: {
+  fromBranchId: string;
+  toBranchId?: string;
+  itemName: string;
+  quantity: number;
+  actor: StaffUser;
+}): StockTransferRequest {
+  const qty = Math.max(1, Math.floor(Number(params.quantity) || 1));
+  const entry: StockTransferRequest = {
+    id: `trf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    fromBranchId: params.fromBranchId || "BR-01",
+    toBranchId: params.toBranchId || "DESIGNER-STUDIO",
+    itemName: String(params.itemName || "").trim().slice(0, 140) || "منتج",
+    quantity: qty,
+    requestedByCode: params.actor.employeeCode,
+    requestedByName: params.actor.name,
+    status: "requested",
+    createdAt: new Date().toLocaleString("ar-EG"),
+  };
+  saveStockTransfers([entry, ...getStockTransfers()]);
+  return entry;
+}
+
+export function updateStockTransferStatus(
+  transferId: string,
+  status: StockTransferRequest["status"]
+): void {
+  const next = getStockTransfers().map((t) =>
+    t.id === transferId
+      ? { ...t, status, updatedAt: new Date().toLocaleString("ar-EG") }
+      : t
+  );
+  saveStockTransfers(next);
 }
 
 export function getSalesLedger(): SalesEntry[] {
@@ -483,17 +553,19 @@ export function parseSheetToInventory(
   const dataLines = hasHeader ? lines.slice(1) : lines;
   const nowStr = new Date().toLocaleString("ar-EG");
   const baseId = Date.now();
+  const safeFallbackImage = sanitizeImageInput(fallbackImage, "");
   const parsed: InventorySheetItem[] = [];
 
   dataLines.forEach((line, idx) => {
     const cols = splitCsvLine(line, delimiter);
-    const name = (cols[0] || "").replace(/^"|"$/g, "");
+    const name = (cols[0] || "").replace(/^"|"$/g, "").trim();
     const retailPrice = Number((cols[1] || "0").replace(/[^0-9.]/g, "")) || 0;
     const wholesalePrice =
       Number((cols[2] || String(retailPrice)).replace(/[^0-9.]/g, "")) || retailPrice;
     const quantity = Math.max(0, Number((cols[3] || "1").replace(/[^0-9.]/g, "")) || 0);
-    const category = (cols[4] || defaultCategory).replace(/^"|"$/g, "");
-    const image = (cols[5] || fallbackImage).replace(/^"|"$/g, "");
+    const category = (cols[4] || defaultCategory).replace(/^"|"$/g, "").trim();
+    const rawImage = (cols[5] || "").replace(/^"|"$/g, "").trim();
+    const image = sanitizeImageInput(rawImage, safeFallbackImage);
     const minStock = Math.max(0, Number((cols[6] || "3").replace(/[^0-9.]/g, "")) || 3);
     const bufferStock = Math.max(0, Number((cols[7] || "1").replace(/[^0-9.]/g, "")) || 1);
 
@@ -506,7 +578,7 @@ export function parseSheetToInventory(
       wholesalePrice,
       quantity,
       category: category || defaultCategory,
-      image: image || fallbackImage,
+      image,
       minStock,
       bufferStock,
       updatedAt: nowStr,
@@ -604,22 +676,36 @@ export function inventoryToStoreProducts(items: InventorySheetItem[]): Product[]
     quantity: item.quantity,
     minStock: item.minStock,
     category: item.category || "إكسسوارات",
-    image: item.image || "",
+    image: sanitizeImageInput(item.image, ""),
     branchId: item.branchId || "ALL",
   }));
 }
 
 export function toGoogleSheetsCsvUrl(inputUrl: string): string {
-  const trimmed = inputUrl.trim();
+  const trimmed = String(inputUrl || "").trim();
   if (!trimmed) return "";
-  if (trimmed.includes("output=csv") || trimmed.includes("export?format=csv")) {
-    return trimmed;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return "";
   }
-  const match = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return "";
+  }
+
+  if (
+    trimmed.includes("output=csv") ||
+    trimmed.includes("export?format=csv")
+  ) {
+    return parsed.toString();
+  }
+  const match = parsed.pathname.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
   if (match && match[1]) {
-    const gidMatch = trimmed.match(/[?&]gid=([0-9]+)/);
+    const gidMatch = parsed.search.match(/[?&]gid=([0-9]+)/);
     const gid = gidMatch ? gidMatch[1] : "0";
     return `https://docs.google.com/spreadsheets/d/${match[1]}/export?format=csv&gid=${gid}`;
   }
-  return trimmed;
+  return parsed.toString();
 }

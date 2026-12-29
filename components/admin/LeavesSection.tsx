@@ -27,10 +27,11 @@ const STATUS_META: Record<LeaveStatus, { label: string; className: string }> = {
   rejected: { label: "مرفوضة", className: "bg-rose-500/15 text-rose-300" },
 };
 
-const FIELD = "mt-1 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white";
+const FIELD =
+  "mt-1 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white";
 const CARD = "rounded-2xl border border-white/10 bg-[#12141a]";
-const TIME_PATTERN = /\s*\(وقت: ([^)]*)\)/;
-const TIME_PATTERN_ALL = /\s*\(وقت: [^)]*\)/g;
+const TIME_PATTERN = /\s*\(وقت:\s*([^)]*)\)/;
+const TIME_PATTERN_ALL = /\s*\(وقت:\s*[^)]*\)/g;
 
 function countDays(from: string, to: string): number {
   const diff = Date.parse(to) - Date.parse(from);
@@ -46,7 +47,14 @@ interface Props {
   showToast: (message: string) => void;
 }
 
-export default function LeavesSection({ currentUser, leaves, isGM, canApprove, onChanged, showToast }: Props) {
+export default function LeavesSection({
+  currentUser,
+  leaves,
+  isGM,
+  canApprove,
+  onChanged,
+  showToast,
+}: Props) {
   const [leaveType, setLeaveType] = useState<LeaveType>("عارضة");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -62,7 +70,9 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
   const isMine = (lv: LeaveRequest) => lv.employeeCode.toUpperCase() === myCode;
 
   // المدير العام يشوف الكل، ومدير الفرع يشوف طلباته وطلبات موظفي فرعه، والموظف طلباته فقط
-  const visible = leaves.filter((lv) => isGM || isMine(lv) || (canApprove && canReviewLeaveRequest(currentUser, lv)));
+  const visible = leaves.filter(
+    (lv) => isGM || isMine(lv) || (canApprove && canReviewLeaveRequest(currentUser, lv))
+  );
   const query = search.trim().toLowerCase();
   const shown = visible
     .filter(
@@ -72,7 +82,8 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
     )
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 
-  const countByStatus = (status: LeaveStatus) => visible.filter((l) => l.status === status).length;
+  const countByStatus = (status: LeaveStatus) =>
+    visible.filter((l) => l.status === status).length;
   const year = String(new Date().getFullYear());
   const myApprovedDays = leaves
     .filter((l) => isMine(l) && l.status === "approved" && l.fromDate.startsWith(year))
@@ -100,11 +111,27 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const endDate = to || from;
+    if (!from || !endDate) {
+      setMessage({ ok: false, text: "يرجى تحديد تاريخ الإجازة." });
+      return;
+    }
+    if (endDate < from) {
+      setMessage({ ok: false, text: "تاريخ النهاية يجب أن يكون بعد أو مساوياً للبداية." });
+      return;
+    }
     const cleanReason = reason.replace(TIME_PATTERN_ALL, "").trim();
-    const fullReason = time ? `${cleanReason || "إجازة"} (وقت: ${time})` : cleanReason;
+    const fullReason = time
+      ? `${cleanReason || "إجازة"} (وقت: ${time})`
+      : cleanReason;
     const res = editingId
-      ? updateLeaveRequest(editingId, currentUser, { leaveType, fromDate: from, toDate: to || from, reason: fullReason })
-      : submitLeaveRequest(currentUser, leaveType, from, to || from, fullReason);
+      ? updateLeaveRequest(editingId, currentUser, {
+          leaveType,
+          fromDate: from,
+          toDate: endDate,
+          reason: fullReason,
+        })
+      : submitLeaveRequest(currentUser, leaveType, from, endDate, fullReason);
     setMessage({ ok: res.ok, text: res.message });
     if (res.ok) {
       resetForm();
@@ -119,11 +146,17 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
     setFrom(lv.fromDate);
     setTo(lv.toDate);
     setReason(lv.reason.replace(TIME_PATTERN_ALL, ""));
-    setTime(lv.reason.match(TIME_PATTERN)?.[1] ?? "");
+    setTime(lv.reason.match(TIME_PATTERN)?.[1]?.trim() ?? "");
   };
 
   const review = (id: string, status: LeaveStatus) => {
-    reviewLeaveRequest(id, status, currentUser, notes[id] || "");
+    const note = (notes[id] || "").trim();
+    reviewLeaveRequest(id, status, currentUser, note);
+    setNotes((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     onChanged();
     showToast(status === "approved" ? "تمت الموافقة على الإجازة." : "تم رفض الإجازة.");
   };
@@ -156,37 +189,106 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
       {/* شريط ملخص مختصر */}
       <div className={`${CARD} flex flex-wrap items-center gap-x-6 gap-y-3 p-4 text-xs`}>
         <span className="text-sm font-extrabold text-white">ملخص الإجازات</span>
-        <span className="text-amber-300">قيد المراجعة: <b>{countByStatus("pending")}</b></span>
-        <span className="text-emerald-300">مقبولة: <b>{countByStatus("approved")}</b></span>
-        <span className="text-rose-300">مرفوضة: <b>{countByStatus("rejected")}</b></span>
-        <span className="text-zinc-300">أيام إجازتي المقبولة {year}: <b className="text-white">{myApprovedDays}</b></span>
+        <span className="text-amber-300">
+          قيد المراجعة: <b>{countByStatus("pending")}</b>
+        </span>
+        <span className="text-emerald-300">
+          مقبولة: <b>{countByStatus("approved")}</b>
+        </span>
+        <span className="text-rose-300">
+          مرفوضة: <b>{countByStatus("rejected")}</b>
+        </span>
+        <span className="text-zinc-300">
+          أيام إجازتي المقبولة {year}:{" "}
+          <b className="text-white">{myApprovedDays}</b>
+        </span>
       </div>
 
       {/* نموذج طلب إجازة */}
-      <form onSubmit={handleSubmit} className={`${CARD} grid grid-cols-1 gap-3 p-5 text-xs text-zinc-400 sm:grid-cols-2 lg:grid-cols-5`}>
+      <form
+        onSubmit={handleSubmit}
+        className={`${CARD} grid grid-cols-1 gap-3 p-5 text-xs text-zinc-400 sm:grid-cols-2 lg:grid-cols-5`}
+      >
         <h2 className="text-base font-extrabold text-white sm:col-span-2 lg:col-span-5">
           {editingId ? "تعديل طلب الإجازة" : "طلب إجازة جديد"}
         </h2>
-        <label>نوع الإجازة
-          <select value={leaveType} onChange={(e) => setLeaveType(e.target.value as LeaveType)} className={FIELD}>
-            {LEAVE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+        <label>
+          نوع الإجازة
+          <select
+            value={leaveType}
+            onChange={(e) => setLeaveType(e.target.value as LeaveType)}
+            className={FIELD}
+          >
+            {LEAVE_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
           </select>
         </label>
-        <label>من يوم<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className={FIELD} /></label>
-        <label>إلى يوم<input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className={FIELD} /></label>
-        <label>الوقت<input type="time" value={time} onChange={(e) => setTime(e.target.value)} className={FIELD} /></label>
-        <label>السبب<input type="text" value={reason} onChange={(e) => setReason(e.target.value)} className={FIELD} /></label>
+        <label>
+          من يوم
+          <input
+            type="date"
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+            className={FIELD}
+            required
+          />
+        </label>
+        <label>
+          إلى يوم
+          <input
+            type="date"
+            value={to}
+            min={from}
+            onChange={(e) => setTo(e.target.value)}
+            className={FIELD}
+          />
+        </label>
+        <label>
+          الوقت
+          <input
+            type="time"
+            value={time}
+            onChange={(e) => setTime(e.target.value)}
+            className={FIELD}
+          />
+        </label>
+        <label>
+          السبب
+          <input
+            type="text"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            className={FIELD}
+            required
+          />
+        </label>
         <div className="flex flex-wrap items-center gap-3 sm:col-span-2 lg:col-span-5">
-          <button type="submit" className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">
+          <button
+            type="submit"
+            className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950"
+          >
             {editingId ? "تحديث" : "إرسال"}
           </button>
           {editingId && (
-            <button type="button" onClick={resetForm} className="rounded-full border border-white/15 px-5 py-2.5 text-xs text-white">
+            <button
+              type="button"
+              onClick={resetForm}
+              className="rounded-full border border-white/15 px-5 py-2.5 text-xs text-white"
+            >
               تراجع
             </button>
           )}
           {days > 0 && <span>عدد الأيام: {days}</span>}
-          {message && <span className={`font-bold ${message.ok ? "text-emerald-300" : "text-rose-300"}`}>{message.text}</span>}
+          {message && (
+            <span
+              className={`font-bold ${message.ok ? "text-emerald-300" : "text-rose-300"}`}
+            >
+              {message.text}
+            </span>
+          )}
         </div>
       </form>
 
@@ -198,7 +300,9 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
             type="button"
             onClick={() => setFilter(key)}
             className={`rounded-full px-5 py-2 text-xs font-extrabold ${
-              filter === key ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"
+              filter === key
+                ? "bg-white text-zinc-950"
+                : "border border-white/15 bg-[#12141a] text-zinc-300"
             }`}
           >
             {key === "all" ? "الكل" : STATUS_META[key].label}
@@ -215,7 +319,9 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
         )}
       </div>
 
-      {shown.length === 0 && <p className={`${CARD} p-6 text-center text-xs text-zinc-400`}>لا توجد طلبات.</p>}
+      {shown.length === 0 && (
+        <p className={`${CARD} p-6 text-center text-xs text-zinc-400`}>لا توجد طلبات.</p>
+      )}
 
       {shown.map((lv) => {
         const mine = isMine(lv);
@@ -241,7 +347,9 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
                   </p>
                 )}
               </div>
-              <span className={`rounded-full px-3 py-1 font-bold ${STATUS_META[lv.status].className}`}>
+              <span
+                className={`rounded-full px-3 py-1 font-bold ${STATUS_META[lv.status].className}`}
+              >
                 {STATUS_META[lv.status].label}
                 {locked ? " • مقفول" : ""}
               </span>
@@ -257,10 +365,18 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
             <div className="flex flex-wrap items-center gap-2">
               {mine && lv.status === "pending" && !locked && (
                 <>
-                  <button type="button" onClick={() => startEdit(lv)} className="rounded-lg border border-white/15 px-3 py-1.5 text-white">
+                  <button
+                    type="button"
+                    onClick={() => startEdit(lv)}
+                    className="rounded-lg border border-white/15 px-3 py-1.5 text-white"
+                  >
                     تعديل
                   </button>
-                  <button type="button" onClick={() => cancel(lv.id)} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-rose-300">
+                  <button
+                    type="button"
+                    onClick={() => cancel(lv.id)}
+                    className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-rose-300"
+                  >
                     إلغاء الطلب
                   </button>
                 </>
@@ -270,20 +386,34 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
                   <input
                     type="text"
                     value={notes[lv.id] || ""}
-                    onChange={(e) => setNotes((prev) => ({ ...prev, [lv.id]: e.target.value }))}
+                    onChange={(e) =>
+                      setNotes((prev) => ({ ...prev, [lv.id]: e.target.value }))
+                    }
                     placeholder="ملاحظة (اختياري)"
                     className="rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-white"
                   />
-                  <button type="button" onClick={() => review(lv.id, "approved")} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">
+                  <button
+                    type="button"
+                    onClick={() => review(lv.id, "approved")}
+                    className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950"
+                  >
                     قبول
                   </button>
-                  <button type="button" onClick={() => review(lv.id, "rejected")} className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300">
+                  <button
+                    type="button"
+                    onClick={() => review(lv.id, "rejected")}
+                    className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300"
+                  >
                     رفض
                   </button>
                 </>
               )}
               {isGM && (
-                <button type="button" onClick={() => remove(lv.id)} className="rounded-lg bg-rose-500/20 px-3 py-1.5 font-bold text-rose-200">
+                <button
+                  type="button"
+                  onClick={() => remove(lv.id)}
+                  className="rounded-lg bg-rose-500/20 px-3 py-1.5 font-bold text-rose-200"
+                >
                   حذف نهائي
                 </button>
               )}
@@ -297,12 +427,20 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
                 </summary>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   {(locked || lv.status !== "pending") && (
-                    <button type="button" onClick={() => toggle(lv.id, true)} className="rounded-lg border border-emerald-500/40 px-3 py-1.5 text-emerald-300">
+                    <button
+                      type="button"
+                      onClick={() => toggle(lv.id, true)}
+                      className="rounded-lg border border-emerald-500/40 px-3 py-1.5 text-emerald-300"
+                    >
                       فتح / رجوع للمراجعة
                     </button>
                   )}
                   {!locked && (
-                    <button type="button" onClick={() => toggle(lv.id, false)} className="rounded-lg border border-white/15 px-3 py-1.5 text-zinc-300">
+                    <button
+                      type="button"
+                      onClick={() => toggle(lv.id, false)}
+                      className="rounded-lg border border-white/15 px-3 py-1.5 text-zinc-300"
+                    >
                       قفل الطلب
                     </button>
                   )}
@@ -310,7 +448,11 @@ export default function LeavesSection({ currentUser, leaves, isGM, canApprove, o
                     <button
                       type="button"
                       onClick={() => {
-                        returnLeaveToPending(lv.id, currentUser, notes[lv.id] || "إرجاع للمراجعة");
+                        returnLeaveToPending(
+                          lv.id,
+                          currentUser,
+                          notes[lv.id] || "إرجاع للمراجعة"
+                        );
                         onChanged();
                       }}
                       className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-amber-300"

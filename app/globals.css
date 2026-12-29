@@ -24,3 +24,14 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* حركات شريط صاحب المشروع */
+@keyframes owner-marquee {
+  from { transform: translateX(100%); }
+  to { transform: translateX(-100%); }
+}
+
+@keyframes owner-fade {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}

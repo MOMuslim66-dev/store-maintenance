@@ -21,7 +21,10 @@ function Bar({ percent }: { percent: number }) {
   const color = percent >= 100 ? "bg-emerald-500" : percent >= 60 ? "bg-amber-400" : "bg-rose-500";
   return (
     <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-      <div className={`h-full rounded-full transition-all ${color}`} style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
+      <div
+        className={`h-full rounded-full transition-all ${color}`}
+        style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
+      />
     </div>
   );
 }

@@ -1,8 +1,5 @@
 "use client";
 
-// مكوّنات العميل: نافذة الحساب (تسجيل/دخول/استعادة كلمة السر/المفضلة) + قسم تقييمات المنتج.
-// كل الحفظ يتم عبر lib/customerAuth.ts (قابل للاستبدال بـ API + قاعدة بيانات لاحقًا بنفس التواقيع).
-
 import React, { useEffect, useState } from "react";
 import {
   Customer,
@@ -30,8 +27,6 @@ const BTN_GHOST =
   "rounded-xl border border-white/15 px-4 py-2 text-sm font-semibold text-zinc-300 transition hover:bg-white/10";
 
 type Mode = "login" | "register" | "forgot" | "account";
-
-/* ================================ نافذة الحساب ================================ */
 
 export function CustomerPanel({
   texts,
@@ -160,17 +155,15 @@ export function CustomerPanel({
         {error ? <p className="mb-3 text-xs text-red-400">{error}</p> : null}
         {info ? <p className="mb-3 text-xs text-emerald-400">{info}</p> : null}
 
-        {/* تسجيل الدخول */}
-        {mode === "login" ? (
+        {mode === "login" && (
           <form onSubmit={handleLogin} className="space-y-3">
             <div>
-              <label className={LABEL}>{texts.accountPhoneLabel} / {texts.accountEmailLabel}</label>
+              <label className={LABEL}>{texts.accountIdentifierLabel}</label>
               <input
-                type="text"
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 className={FIELD}
-                dir="ltr"
+                required
               />
             </div>
             <div>
@@ -180,68 +173,36 @@ export function CustomerPanel({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className={FIELD}
-                dir="ltr"
+                required
               />
             </div>
             <button type="submit" className={BTN}>
-              {texts.accountLoginButton}
+              {texts.accountLoginSubmit}
             </button>
-            <div className="flex items-center justify-between pt-1 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("register");
-                  setError("");
-                }}
-                className="font-semibold text-emerald-400 hover:underline"
-              >
-                {texts.accountRegisterTitle}
+            <div className="flex items-center justify-between pt-2 text-xs text-zinc-400">
+              <button type="button" onClick={() => setMode("register")} className="hover:text-white">
+                {texts.accountGoRegister}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("forgot");
-                  setError("");
-                }}
-                className="font-semibold text-zinc-400 hover:underline"
-              >
-                {texts.accountForgotLabel}
+              <button type="button" onClick={() => setMode("forgot")} className="hover:text-white">
+                {texts.accountGoForgot}
               </button>
             </div>
           </form>
-        ) : null}
+        )}
 
-        {/* إنشاء حساب */}
-        {mode === "register" ? (
+        {mode === "register" && (
           <form onSubmit={handleRegister} className="space-y-3">
             <div>
               <label className={LABEL}>{texts.accountNameLabel}</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className={FIELD}
-              />
+              <input value={name} onChange={(e) => setName(e.target.value)} className={FIELD} required />
             </div>
             <div>
               <label className={LABEL}>{texts.accountPhoneLabel}</label>
-              <input
-                type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className={FIELD}
-                dir="ltr"
-              />
+              <input value={phone} onChange={(e) => setPhone(e.target.value)} className={FIELD} required />
             </div>
             <div>
               <label className={LABEL}>{texts.accountEmailLabel}</label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className={FIELD}
-                dir="ltr"
-              />
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={FIELD} />
             </div>
             <div>
               <label className={LABEL}>{texts.accountPasswordLabel}</label>
@@ -250,101 +211,67 @@ export function CustomerPanel({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className={FIELD}
-                dir="ltr"
+                required
               />
             </div>
             <button type="submit" className={BTN}>
-              {texts.accountRegisterButton}
+              {texts.accountRegisterSubmit}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode("login");
-                setError("");
-              }}
-              className="w-full text-center text-xs font-semibold text-zinc-400 hover:underline"
-            >
-              {texts.accountLoginTitle}
+            <button type="button" onClick={() => setMode("login")} className={BTN_GHOST}>
+              {texts.accountGoLogin}
             </button>
           </form>
-        ) : null}
+        )}
 
-        {/* استعادة كلمة السر */}
-        {mode === "forgot" ? (
+        {mode === "forgot" && (
           <form onSubmit={handleForgot} className="space-y-3">
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => setResetMethod("phone")}
-                className={`flex-1 rounded-xl px-3 py-2 text-xs font-bold transition ${
-                  resetMethod === "phone"
-                    ? "bg-emerald-500 text-black"
-                    : "border border-white/15 text-zinc-300"
-                }`}
+                className={resetMethod === "phone" ? BTN : BTN_GHOST}
               >
                 {texts.accountPhoneLabel}
               </button>
               <button
                 type="button"
                 onClick={() => setResetMethod("email")}
-                className={`flex-1 rounded-xl px-3 py-2 text-xs font-bold transition ${
-                  resetMethod === "email"
-                    ? "bg-emerald-500 text-black"
-                    : "border border-white/15 text-zinc-300"
-                }`}
+                className={resetMethod === "email" ? BTN : BTN_GHOST}
               >
                 {texts.accountEmailLabel}
               </button>
             </div>
-            <div>
-              <label className={LABEL}>
-                {resetMethod === "phone" ? texts.accountPhoneLabel : texts.accountEmailLabel}
-              </label>
-              <input
-                type="text"
-                value={resetContact}
-                onChange={(e) => setResetContact(e.target.value)}
-                className={FIELD}
-                dir="ltr"
-              />
-            </div>
+            <input
+              value={resetContact}
+              onChange={(e) => setResetContact(e.target.value)}
+              className={FIELD}
+              required
+            />
             <button type="submit" className={BTN}>
-              {texts.accountResetButton}
+              {texts.accountResetSubmit}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode("login");
-                setError("");
-              }}
-              className="w-full text-center text-xs font-semibold text-zinc-400 hover:underline"
-            >
-              {texts.accountLoginTitle}
+            <button type="button" onClick={() => setMode("login")} className={BTN_GHOST}>
+              {texts.accountGoLogin}
             </button>
           </form>
-        ) : null}
+        )}
 
-        {/* حسابي + المفضلة */}
-        {mode === "account" && customer ? (
+        {mode === "account" && customer && (
           <div className="space-y-4">
-            <div className="rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-sm">
-              <p className="font-bold text-white">{customer.name}</p>
-              <p className="mt-1 text-xs text-zinc-400" dir="ltr">
-                {customer.phone}
-                {customer.email ? ` · ${customer.email}` : ""}
-              </p>
+            <div className="rounded-xl border border-white/10 bg-black/30 p-3 text-xs text-zinc-300">
+              <p>{customer.phone}</p>
+              {customer.email ? <p className="text-zinc-400">{customer.email}</p> : null}
             </div>
-
             <div>
-              <h3 className="mb-2 text-sm font-extrabold text-white">{texts.favoritesTitle}</h3>
+              <h3 className="mb-2 text-sm font-bold text-white">{texts.favoritesTitle}</h3>
               {favoriteProducts.length === 0 ? (
-                <p className="text-xs text-zinc-500">{texts.favoritesEmptyText}</p>
+                <p className="text-xs text-zinc-400">{texts.favoritesEmptyText}</p>
               ) : (
-                <ul className="space-y-2">
+                <div className="space-y-2">
                   {favoriteProducts.map((p) => (
-                    <li
+                    <div
                       key={p.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3"
+                      className="flex items-center justify-between rounded-xl border border-white/10 px-3 py-2 text-xs"
                     >
                       <button
                         type="button"
@@ -352,144 +279,123 @@ export function CustomerPanel({
                           onSelectProduct?.(p);
                           onClose();
                         }}
-                        className="min-w-0 flex-1 text-right"
+                        className="text-right font-semibold text-white hover:underline"
                       >
-                        <p className="truncate text-sm font-bold text-white">{p.name}</p>
-                        <p className="text-xs text-zinc-400">{p.category}</p>
+                        {p.name}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleRemoveFavorite(p.id)}
-                        className="shrink-0 rounded-lg border border-rose-500/35 px-2.5 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/10"
+                        className="text-rose-400 hover:underline"
                       >
-                        {texts.removeFromFavoritesLabel}
+                        {texts.removeLabel}
                       </button>
-                    </li>
+                    </div>
                   ))}
-                </ul>
+                </div>
               )}
             </div>
-
-            <button type="button" onClick={handleLogout} className={BTN_GHOST + " w-full"}>
-              {texts.accountLogoutButton}
+            <button type="button" onClick={handleLogout} className={BTN_GHOST}>
+              {texts.accountLogoutLabel}
             </button>
           </div>
-        ) : null}
+        )}
       </div>
     </div>
   );
 }
 
-/* ================================ تقييمات المنتج ================================ */
-
-export function ProductReviews({
-  product,
+export function ProductReviewsSection({
+  productId,
   texts,
   customer,
+  onRequireLogin,
 }: {
-  product: Product;
+  productId: number;
   texts: DesignerTexts;
   customer: Customer | null;
+  onRequireLogin: () => void;
 }) {
   const [reviews, setReviews] = useState<CustomerReview[]>([]);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState("");
-  const [thanks, setThanks] = useState(false);
-  const [error, setError] = useState("");
+  const [msg, setMsg] = useState("");
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setReviews(getProductReviews(product.id));
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [product.id]);
+    const sync = () => setReviews(getProductReviews(productId));
+    sync();
+    window.addEventListener("reviews-updated", sync);
+    return () => window.removeEventListener("reviews-updated", sync);
+  }, [productId]);
 
-  const summary = getProductRating(product.id);
+  const summary = getProductRating(productId);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!customer) {
-      setError("سجّل الدخول أولًا لإضافة تقييم.");
+      onRequireLogin();
       return;
     }
     const res = addReview({
-      productId: product.id,
+      productId,
       customerId: customer.id,
       customerName: customer.name,
       rating,
       comment,
     });
-    if (!res.ok) {
-      setError(res.message);
-      return;
-    }
-    setError("");
-    setComment("");
-    setRating(5);
-    setThanks(true);
-    setReviews(getProductReviews(product.id));
-    window.setTimeout(() => setThanks(false), 2500);
+    setMsg(res.ok ? texts.reviewThanksText : res.message);
+    if (res.ok) setComment("");
   };
 
   return (
-    <div className="border-t border-white/10 p-5">
-      <div className="mb-3 flex items-center justify-between">
-        <h4 className="text-sm font-extrabold text-white">{texts.reviewsTitle}</h4>
-        <span className="text-xs font-bold text-amber-400">
-          {summary.count > 0 ? `★ ${summary.average.toFixed(1)} (${summary.count})` : "—"}
+    <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-bold text-white">{texts.reviewsTitle}</h3>
+        <span className="text-xs text-amber-300">
+          {summary.count > 0 ? `${summary.average} / 5 (${summary.count})` : texts.reviewEmptyText}
         </span>
       </div>
 
-      {reviews.length === 0 ? (
-        <p className="text-xs text-zinc-500">{texts.reviewEmptyText}</p>
-      ) : (
-        <ul className="mb-4 max-h-40 space-y-2 overflow-y-auto">
-          {reviews.map((r) => (
-            <li key={r.id} className="rounded-xl border border-white/10 bg-[#0b0c10] p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-white">{r.customerName}</span>
-                <span className="text-xs text-amber-400">{"★".repeat(r.rating)}</span>
-              </div>
-              {r.comment ? (
-                <p className="mt-1 text-xs text-zinc-300">{r.comment}</p>
-              ) : null}
-            </li>
+      <form onSubmit={handleSubmit} className="space-y-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-zinc-400">{texts.ratingLabel}:</span>
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => setRating(n)}
+              className={`rounded-lg px-2 py-1 text-xs font-bold ${
+                rating >= n ? "bg-amber-400 text-black" : "bg-white/10 text-zinc-400"
+              }`}
+            >
+              {n}★
+            </button>
           ))}
-        </ul>
-      )}
+        </div>
+        <textarea
+          value={comment}
+          onChange={(e) => setComment(e.target.value)}
+          placeholder={texts.reviewPlaceholder}
+          className={FIELD}
+          rows={2}
+        />
+        {msg ? <p className="text-xs text-emerald-400">{msg}</p> : null}
+        <button type="submit" className={BTN}>
+          {texts.reviewSubmitLabel}
+        </button>
+      </form>
 
-      {customer ? (
-        <form onSubmit={handleSubmit} className="space-y-2">
-          <div className="flex items-center gap-1">
-            {[1, 2, 3, 4, 5].map((star) => (
-              <button
-                key={star}
-                type="button"
-                onClick={() => setRating(star)}
-                className={`text-lg transition ${star <= rating ? "text-amber-400" : "text-zinc-600"}`}
-                aria-label={`${texts.ratingLabel} ${star}`}
-              >
-                ★
-              </button>
-            ))}
+      <div className="space-y-2">
+        {reviews.map((r) => (
+          <div key={r.id} className="rounded-xl border border-white/10 bg-black/25 p-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-white">{r.customerName}</span>
+              <span className="text-amber-300">{r.rating}★</span>
+            </div>
+            {r.comment ? <p className="mt-1 text-zinc-300">{r.comment}</p> : null}
           </div>
-          <textarea
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            placeholder={texts.reviewPlaceholder}
-            rows={2}
-            maxLength={600}
-            className={FIELD}
-          />
-          {error ? <p className="text-xs text-red-400">{error}</p> : null}
-          {thanks ? <p className="text-xs text-emerald-400">{texts.reviewThanksText}</p> : null}
-          <button type="submit" className={BTN}>
-            {texts.reviewSubmitLabel}
-          </button>
-        </form>
-      ) : (
-        <p className="text-xs text-zinc-500">سجّل الدخول لإضافة تقييمك.</p>
-      )}
+        ))}
+      </div>
     </div>
   );
 }

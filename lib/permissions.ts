@@ -138,6 +138,32 @@ export function canAccessDesignStudio(): boolean {
   return canCurrentUser("edit_branding_draft") && canCurrentUser("publish_branding");
 }
 
+export function canManageStorefrontSections(): boolean {
+  return (
+    canAccessDesignStudio() ||
+    canCurrentUser("manage_categories") ||
+    canCurrentUser("manage_products")
+  );
+}
+
+export function canDrawFromWarehouse(): boolean {
+  return (
+    canCurrentUser("manage_stock_transfers") ||
+    canCurrentUser("approve_inventory_sheets") ||
+    canAccessDesignStudio()
+  );
+}
+
+export function canPurgeAuditLogs(): boolean {
+  return canCurrentUser("purge_audit_log");
+}
+
+export function assertPermission(permission: PermissionKey): void {
+  if (!canCurrentUser(permission)) {
+    throw new Error(`PERMISSION_DENIED:${permission}`);
+  }
+}
+
 export function getCurrentUserRole(): ExtendedRoleKey | null {
   const user = getCurrentStaff();
   if (!user) return null;

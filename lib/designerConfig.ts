@@ -1,11 +1,18 @@
 // إعدادات المصمم: المصدر الوحيد لكل ما يراه العميل في المتجر وصفحة تذاكر الصيانة.
 // هذا الملف منفصل تمامًا عن لوحة الإدارة (app/admin) وعن صلاحيات الموظفين.
-// كل ما يعدّله المصمم من لوحة /designer يُحفظ هنا ويقرأه app/page.tsx مباشرة.
+// كل ما يعدّله المصمم من لوحة /designer (أو تبويب المصمم داخل الإدارة) يُحفظ هنا ويقرأه app/page.tsx مباشرة.
 
 export type DesignerImageFit = "cover" | "contain" | "fill";
 export type DesignerCategoriesPosition = "top" | "middle" | "bottom";
 export type DesignerTextAlign = "right" | "center" | "left";
-export type DesignerFontKey = "cairo" | "tajawal" | "almarai" | "amiri" | "changa" | "poppins" | "inter";
+export type DesignerFontKey =
+  | "cairo"
+  | "tajawal"
+  | "almarai"
+  | "amiri"
+  | "changa"
+  | "poppins"
+  | "inter";
 
 export interface DesignerTexts {
   // التبويبات والهيدر
@@ -67,20 +74,30 @@ export interface DesignerTexts {
   // حساب العميل
   accountButtonLabel: string;
   accountLoginTitle: string;
+  accountIdentifierLabel: string;
   accountRegisterTitle: string;
   accountNameLabel: string;
   accountPhoneLabel: string;
   accountEmailLabel: string;
   accountPasswordLabel: string;
   accountLoginButton: string;
+  accountLoginSubmit: string;
   accountRegisterButton: string;
+  accountRegisterSubmit: string;
+  accountGoRegister: string;
+  accountGoLogin: string;
+  accountGoForgot: string;
   accountLogoutButton: string;
+  accountLogoutLabel: string;
   accountForgotLabel: string;
   accountResetTitle: string;
   accountResetButton: string;
+  accountResetSubmit: string;
   accountResetDoneText: string;
   accountWelcomePrefix: string;
 }
+
+export type DesignerButtonIconMode = "text" | "icon" | "both";
 
 export interface DesignerTheme {
   // اللوجو والاسم
@@ -101,6 +118,14 @@ export interface DesignerTheme {
   cartTextColor: string;
   trackingAccentColor: string;
   trackingBgColor: string;
+
+  // أيقونات أزرار السلة والحساب في الهيدر
+  cartIconMode: DesignerButtonIconMode;
+  cartIconUrl: string;
+  cartIconSizePx: number;
+  accountIconMode: DesignerButtonIconMode;
+  accountIconUrl: string;
+  accountIconSizePx: number;
 
   // الخلفية
   bgImage: string;
@@ -205,17 +230,25 @@ export const DEFAULT_DESIGNER_TEXTS: DesignerTexts = {
 
   accountButtonLabel: "حسابي",
   accountLoginTitle: "تسجيل الدخول",
+  accountIdentifierLabel: "رقم الهاتف أو البريد الإلكتروني",
   accountRegisterTitle: "إنشاء حساب جديد",
   accountNameLabel: "الاسم",
   accountPhoneLabel: "رقم الهاتف",
   accountEmailLabel: "البريد الإلكتروني",
   accountPasswordLabel: "كلمة السر",
   accountLoginButton: "دخول",
+  accountLoginSubmit: "تسجيل الدخول",
   accountRegisterButton: "تسجيل",
+  accountRegisterSubmit: "إنشاء حساب",
+  accountGoRegister: "ليس لديك حساب؟ أنشئ حسابًا",
+  accountGoLogin: "لديك حساب؟ تسجيل الدخول",
+  accountGoForgot: "نسيت كلمة السر؟",
   accountLogoutButton: "خروج",
+  accountLogoutLabel: "تسجيل الخروج",
   accountForgotLabel: "نسيت كلمة السر؟",
   accountResetTitle: "طلب استعادة كلمة السر",
   accountResetButton: "إرسال الطلب",
+  accountResetSubmit: "إرسال طلب الاستعادة",
   accountResetDoneText: "تم إرسال طلب الاستعادة، سيتم التواصل معك.",
   accountWelcomePrefix: "أهلًا",
 };
@@ -238,7 +271,15 @@ export const DEFAULT_DESIGNER_THEME: DesignerTheme = {
   trackingAccentColor: "#34d399",
   trackingBgColor: "#0b0c10",
 
-  bgImage: "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1600&q=80",
+  cartIconMode: "icon",
+  cartIconUrl: "",
+  cartIconSizePx: 22,
+  accountIconMode: "icon",
+  accountIconUrl: "",
+  accountIconSizePx: 22,
+
+  bgImage:
+    "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1600&q=80",
   bgContrast: 100,
   bgDimness: 75,
   bgBlurPx: 0,
@@ -289,31 +330,44 @@ export const DEFAULT_DESIGNER_CONFIG: DesignerConfig = {
   introMaintenance: DEFAULT_INTRO_MAINTENANCE,
 };
 
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const SAFE_MEDIA_DATA_RE =
+  /^data:(image|video)\/(png|jpe?g|webp|gif|svg\+xml|mp4|webm);base64,[a-zA-Z0-9+/=]+$/i;
+
+const VALID_IMAGE_FITS: ReadonlySet<DesignerImageFit> = new Set([
+  "cover",
+  "contain",
+  "fill",
+]);
+const VALID_CATEGORIES_POSITIONS: ReadonlySet<DesignerCategoriesPosition> = new Set([
+  "top",
+  "middle",
+  "bottom",
+]);
+const VALID_TEXT_ALIGNS: ReadonlySet<DesignerTextAlign> = new Set([
+  "right",
+  "center",
+  "left",
+]);
+const VALID_FONTS: ReadonlySet<DesignerFontKey> = new Set([
+  "cairo",
+  "tajawal",
+  "almarai",
+  "amiri",
+  "changa",
+  "poppins",
+  "inter",
+]);
+const VALID_ICON_MODES: ReadonlySet<DesignerButtonIconMode> = new Set([
+  "text",
+  "icon",
+  "both",
+]);
+
 function canUseStorage(): boolean {
-  return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
-}
-
-function mergeTexts(raw: Partial<DesignerTexts> | undefined): DesignerTexts {
-  return { ...DEFAULT_DESIGNER_TEXTS, ...(raw || {}) };
-}
-
-function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
-  const merged = { ...DEFAULT_DESIGNER_THEME, ...(raw || {}) };
-  merged.bgDimness = clamp(Number(merged.bgDimness) || 0, 0, 100);
-  merged.bgContrast = clamp(Number(merged.bgContrast) || 100, 50, 200);
-  merged.bgBlurPx = clamp(Number(merged.bgBlurPx) || 0, 0, 40);
-  merged.bgOpacity = clamp(Number(merged.bgOpacity) || 1, 0.1, 1);
-  merged.logoSizePx = clamp(Number(merged.logoSizePx) || 36, 16, 220);
-  merged.siteNameSizePx = clamp(Number(merged.siteNameSizePx) || 22, 12, 72);
-  merged.cardRadiusPx = clamp(Number(merged.cardRadiusPx) || 16, 0, 48);
-  merged.productImageHeightPx = clamp(Number(merged.productImageHeightPx) || 208, 100, 520);
-  return merged;
-}
-
-function mergeIntro(raw: Partial<DesignerIntro> | undefined, fallback: DesignerIntro): DesignerIntro {
-  const merged = { ...fallback, ...(raw || {}) };
-  merged.durationMs = clamp(Number(merged.durationMs) || 2500, 800, 15000);
-  return merged;
+  return (
+    typeof window !== "undefined" && typeof window.localStorage !== "undefined"
+  );
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -321,33 +375,308 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+function expandHex(hex: string): string {
+  if (hex.length === 4) {
+    return `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`.toLowerCase();
+  }
+  return hex.toLowerCase();
+}
+
+function sanitizeHexColor(
+  value: unknown,
+  fallback: string,
+  allowEmpty = false
+): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return allowEmpty ? "" : fallback;
+  return HEX_COLOR_RE.test(trimmed) ? expandHex(trimmed) : fallback;
+}
+
+function sanitizeUrl(value: unknown, fallback = ""): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("/")) return trimmed.slice(0, 500);
+  if (SAFE_MEDIA_DATA_RE.test(trimmed)) return trimmed.slice(0, 1_000_000);
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString().slice(0, 500);
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+
+function sanitizeText(value: unknown, fallback: string, maxLen = 240): string {
+  if (typeof value !== "string") return fallback;
+  const cleaned = value.replace(/[\r\n]+/g, " ").trim();
+  return cleaned ? cleaned.slice(0, maxLen) : fallback;
+}
+
+function sanitizePhone(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const digits = value.replace(/[^\d+]/g, "").slice(0, 20);
+  return digits || fallback;
+}
+
+function cloneDefaultConfig(): DesignerConfig {
+  return {
+    texts: { ...DEFAULT_DESIGNER_TEXTS },
+    theme: { ...DEFAULT_DESIGNER_THEME },
+    introStore: { ...DEFAULT_INTRO_STORE },
+    introMaintenance: { ...DEFAULT_INTRO_MAINTENANCE },
+  };
+}
+
+function mergeTexts(raw: Partial<DesignerTexts> | undefined): DesignerTexts {
+  const input = raw && typeof raw === "object" ? raw : {};
+  const merged = { ...DEFAULT_DESIGNER_TEXTS };
+  (Object.keys(DEFAULT_DESIGNER_TEXTS) as (keyof DesignerTexts)[]).forEach(
+    (key) => {
+      merged[key] = sanitizeText(input[key], DEFAULT_DESIGNER_TEXTS[key], 200);
+    }
+  );
+  return merged;
+}
+
+function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
+  const input = raw && typeof raw === "object" ? raw : {};
+  const merged: DesignerTheme = {
+    ...DEFAULT_DESIGNER_THEME,
+    logoUrl: sanitizeUrl(input.logoUrl, DEFAULT_DESIGNER_THEME.logoUrl),
+    logoSizePx: clamp(
+      Number(input.logoSizePx ?? DEFAULT_DESIGNER_THEME.logoSizePx),
+      16,
+      220
+    ),
+    useLogoInsteadOfName:
+      typeof input.useLogoInsteadOfName === "boolean"
+        ? input.useLogoInsteadOfName
+        : DEFAULT_DESIGNER_THEME.useLogoInsteadOfName,
+    siteNameColor: sanitizeHexColor(
+      input.siteNameColor,
+      DEFAULT_DESIGNER_THEME.siteNameColor
+    ),
+    siteNameSizePx: clamp(
+      Number(input.siteNameSizePx ?? DEFAULT_DESIGNER_THEME.siteNameSizePx),
+      12,
+      72
+    ),
+
+    themePrimaryColor: sanitizeHexColor(
+      input.themePrimaryColor,
+      DEFAULT_DESIGNER_THEME.themePrimaryColor
+    ),
+    themeSurfaceColor: sanitizeHexColor(
+      input.themeSurfaceColor,
+      DEFAULT_DESIGNER_THEME.themeSurfaceColor
+    ),
+    headerStripColor: sanitizeHexColor(
+      input.headerStripColor,
+      DEFAULT_DESIGNER_THEME.headerStripColor
+    ),
+    announcementStripColor: sanitizeHexColor(
+      input.announcementStripColor,
+      DEFAULT_DESIGNER_THEME.announcementStripColor
+    ),
+    announcementTextColor: sanitizeHexColor(
+      input.announcementTextColor,
+      DEFAULT_DESIGNER_THEME.announcementTextColor
+    ),
+    iconAccentColor: sanitizeHexColor(
+      input.iconAccentColor,
+      DEFAULT_DESIGNER_THEME.iconAccentColor
+    ),
+    cartBgColor: sanitizeHexColor(
+      input.cartBgColor,
+      DEFAULT_DESIGNER_THEME.cartBgColor
+    ),
+    cartTextColor: sanitizeHexColor(
+      input.cartTextColor,
+      DEFAULT_DESIGNER_THEME.cartTextColor
+    ),
+    trackingAccentColor: sanitizeHexColor(
+      input.trackingAccentColor,
+      DEFAULT_DESIGNER_THEME.trackingAccentColor
+    ),
+    trackingBgColor: sanitizeHexColor(
+      input.trackingBgColor,
+      DEFAULT_DESIGNER_THEME.trackingBgColor
+    ),
+    cartIconMode: VALID_ICON_MODES.has(input.cartIconMode as DesignerButtonIconMode)
+      ? (input.cartIconMode as DesignerButtonIconMode)
+      : DEFAULT_DESIGNER_THEME.cartIconMode,
+    cartIconUrl: sanitizeUrl(input.cartIconUrl, ""),
+    cartIconSizePx: clamp(
+      Number(input.cartIconSizePx ?? DEFAULT_DESIGNER_THEME.cartIconSizePx),
+      16,
+      64
+    ),
+    accountIconMode: VALID_ICON_MODES.has(input.accountIconMode as DesignerButtonIconMode)
+      ? (input.accountIconMode as DesignerButtonIconMode)
+      : DEFAULT_DESIGNER_THEME.accountIconMode,
+    accountIconUrl: sanitizeUrl(input.accountIconUrl, ""),
+    accountIconSizePx: clamp(
+      Number(input.accountIconSizePx ?? DEFAULT_DESIGNER_THEME.accountIconSizePx),
+      16,
+      64
+    ),
+
+    bgImage: sanitizeUrl(input.bgImage, DEFAULT_DESIGNER_THEME.bgImage),
+    bgContrast: clamp(
+      Number(input.bgContrast ?? DEFAULT_DESIGNER_THEME.bgContrast),
+      50,
+      200
+    ),
+    bgDimness: clamp(
+      Number(input.bgDimness ?? DEFAULT_DESIGNER_THEME.bgDimness),
+      0,
+      100
+    ),
+    bgBlurPx: clamp(
+      Number(input.bgBlurPx ?? DEFAULT_DESIGNER_THEME.bgBlurPx),
+      0,
+      40
+    ),
+    bgOpacity: clamp(
+      Number(input.bgOpacity ?? DEFAULT_DESIGNER_THEME.bgOpacity),
+      0.1,
+      1
+    ),
+
+    categoriesPosition:
+      typeof input.categoriesPosition === "string" &&
+      VALID_CATEGORIES_POSITIONS.has(
+        input.categoriesPosition as DesignerCategoriesPosition
+      )
+        ? (input.categoriesPosition as DesignerCategoriesPosition)
+        : DEFAULT_DESIGNER_THEME.categoriesPosition,
+    cardRadiusPx: clamp(
+      Number(input.cardRadiusPx ?? DEFAULT_DESIGNER_THEME.cardRadiusPx),
+      0,
+      48
+    ),
+    productImageHeightPx: clamp(
+      Number(
+        input.productImageHeightPx ?? DEFAULT_DESIGNER_THEME.productImageHeightPx
+      ),
+      100,
+      520
+    ),
+    imageFit:
+      typeof input.imageFit === "string" &&
+      VALID_IMAGE_FITS.has(input.imageFit as DesignerImageFit)
+        ? (input.imageFit as DesignerImageFit)
+        : DEFAULT_DESIGNER_THEME.imageFit,
+    headingAlign:
+      typeof input.headingAlign === "string" &&
+      VALID_TEXT_ALIGNS.has(input.headingAlign as DesignerTextAlign)
+        ? (input.headingAlign as DesignerTextAlign)
+        : DEFAULT_DESIGNER_THEME.headingAlign,
+    fontFamily:
+      typeof input.fontFamily === "string" &&
+      VALID_FONTS.has(input.fontFamily as DesignerFontKey)
+        ? (input.fontFamily as DesignerFontKey)
+        : DEFAULT_DESIGNER_THEME.fontFamily,
+
+    ticketsBgImage: sanitizeUrl(input.ticketsBgImage, ""),
+    ticketsSurfaceColor: sanitizeHexColor(
+      input.ticketsSurfaceColor,
+      "",
+      true
+    ),
+    ticketsAccentColor: sanitizeHexColor(input.ticketsAccentColor, "", true),
+    ticketsLogoUrl: sanitizeUrl(input.ticketsLogoUrl, ""),
+
+    whatsappNumber: sanitizePhone(
+      input.whatsappNumber,
+      DEFAULT_DESIGNER_THEME.whatsappNumber
+    ),
+    contactEmail: sanitizeText(
+      input.contactEmail,
+      DEFAULT_DESIGNER_THEME.contactEmail,
+      120
+    ),
+    instagramUrl: sanitizeUrl(
+      input.instagramUrl,
+      DEFAULT_DESIGNER_THEME.instagramUrl
+    ),
+    tiktokUrl: sanitizeUrl(input.tiktokUrl, DEFAULT_DESIGNER_THEME.tiktokUrl),
+  };
+
+  return merged;
+}
+
+function mergeIntro(
+  raw: Partial<DesignerIntro> | undefined,
+  fallback: DesignerIntro
+): DesignerIntro {
+  const input = raw && typeof raw === "object" ? raw : {};
+  return {
+    enabled:
+      typeof input.enabled === "boolean" ? input.enabled : fallback.enabled,
+    title: sanitizeText(input.title, fallback.title, 120),
+    subtitle: sanitizeText(input.subtitle, fallback.subtitle, 220),
+    ctaLabel: sanitizeText(input.ctaLabel, fallback.ctaLabel, 60),
+    mediaUrl: sanitizeUrl(input.mediaUrl, fallback.mediaUrl),
+    durationMs: clamp(
+      Number(input.durationMs ?? fallback.durationMs),
+      800,
+      15000
+    ),
+    showOncePerSession:
+      typeof input.showOncePerSession === "boolean"
+        ? input.showOncePerSession
+        : fallback.showOncePerSession,
+  };
+}
+
 export function getDesignerConfig(): DesignerConfig {
-  if (!canUseStorage()) return DEFAULT_DESIGNER_CONFIG;
+  if (!canUseStorage()) return cloneDefaultConfig();
   try {
     const raw = window.localStorage.getItem(DESIGNER_CONFIG_KEY);
-    if (!raw) return DEFAULT_DESIGNER_CONFIG;
-    const parsed = JSON.parse(raw) as Partial<DesignerConfig>;
+    if (!raw) return cloneDefaultConfig();
+    const parsed = JSON.parse(raw) as Partial<DesignerConfig> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return cloneDefaultConfig();
+    }
     return {
       texts: mergeTexts(parsed.texts),
       theme: mergeTheme(parsed.theme),
       introStore: mergeIntro(parsed.introStore, DEFAULT_INTRO_STORE),
-      introMaintenance: mergeIntro(parsed.introMaintenance, DEFAULT_INTRO_MAINTENANCE),
-      updatedAt: parsed.updatedAt,
+      introMaintenance: mergeIntro(
+        parsed.introMaintenance,
+        DEFAULT_INTRO_MAINTENANCE
+      ),
+      updatedAt:
+        typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined,
     };
   } catch {
-    return DEFAULT_DESIGNER_CONFIG;
+    return cloneDefaultConfig();
   }
 }
 
-export function saveDesignerConfig(patch: Partial<DesignerConfig>): DesignerConfig {
+export function saveDesignerConfig(
+  patch: Partial<DesignerConfig>
+): DesignerConfig {
   const current = getDesignerConfig();
   const next: DesignerConfig = {
-    texts: { ...current.texts, ...(patch.texts || {}) },
-    theme: { ...current.theme, ...(patch.theme || {}) },
-    introStore: { ...current.introStore, ...(patch.introStore || {}) },
-    introMaintenance: { ...current.introMaintenance, ...(patch.introMaintenance || {}) },
+    texts: mergeTexts({ ...current.texts, ...(patch.texts || {}) }),
+    theme: mergeTheme({ ...current.theme, ...(patch.theme || {}) }),
+    introStore: mergeIntro(
+      { ...current.introStore, ...(patch.introStore || {}) },
+      DEFAULT_INTRO_STORE
+    ),
+    introMaintenance: mergeIntro(
+      { ...current.introMaintenance, ...(patch.introMaintenance || {}) },
+      DEFAULT_INTRO_MAINTENANCE
+    ),
     updatedAt: new Date().toISOString(),
   };
+
   if (canUseStorage()) {
     try {
       window.localStorage.setItem(DESIGNER_CONFIG_KEY, JSON.stringify(next));
@@ -360,11 +689,16 @@ export function saveDesignerConfig(patch: Partial<DesignerConfig>): DesignerConf
 }
 
 export function resetDesignerConfig(): DesignerConfig {
+  const fresh = cloneDefaultConfig();
   if (canUseStorage()) {
-    window.localStorage.removeItem(DESIGNER_CONFIG_KEY);
-    window.dispatchEvent(new Event(DESIGNER_CONFIG_EVENT));
+    try {
+      window.localStorage.removeItem(DESIGNER_CONFIG_KEY);
+      window.dispatchEvent(new Event(DESIGNER_CONFIG_EVENT));
+    } catch {
+      // تجاهل أخطاء التخزين
+    }
   }
-  return DEFAULT_DESIGNER_CONFIG;
+  return fresh;
 }
 
 // تحويل نسبة التعتيق (0-100) إلى شفافية (0-1) لاستخدامها في الـ CSS

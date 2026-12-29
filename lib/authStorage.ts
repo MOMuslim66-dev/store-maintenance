@@ -162,6 +162,17 @@ export function isGeneralManagerUser(user?: Pick<StaffUser, "role" | "secondaryR
   return (user.secondaryRoles || []).some((r) => normalizeAdminRole(r) === "general_manager");
 }
 
+// نفس فحص المدير العام لكن بيراعي أي دور مُعدَّل من لوحة الموظفين (staffMeta roleKey)،
+// مش بس الدور الأصلي المحفوظ في حساب الموظف. مهم لأي عملية حساسة زي مسح السجلات،
+// عشان مدير اتترقّى لمدير عام من اللوحة من غير ما يتغيّر حقل role في حسابه الأساسي.
+export function isEffectiveGeneralManager(user?: StaffUser | null): boolean {
+  if (!user) return false;
+  if (isGeneralManagerUser(user)) return true;
+  const meta = readJson<Record<string, { roleKey?: string }>>("bebo_masr_staff_meta_v1", {});
+  const metaRole = meta[user.employeeCode.toUpperCase()]?.roleKey;
+  return Boolean(metaRole && normalizeAdminRole(metaRole) === "general_manager");
+}
+
 export function getPermissionsForRole(
   role: AdminRole,
   custom?: Partial<AdminPermissions>
@@ -193,7 +204,7 @@ export function getPermissionsForRole(
   }
   if (normalized === "designer") {
     return {
-      canManageSettings: true,
+      canManageSettings: false,
       canManageStore: false,
       canManageTickets: false,
       canManageUsers: false,
@@ -478,13 +489,13 @@ export function deleteStaffUser(
   userId: string,
   actor: StaffUser
 ): { ok: boolean; message: string } {
-  if (!isGeneralManagerUser(actor)) {
+  if (!isEffectiveGeneralManager(actor)) {
     return { ok: false, message: "حذف الموظفين متاح للمدير العام فقط." };
   }
   const users = getStaffUsers();
   const target = users.find((u) => u.id === userId);
   if (!target) return { ok: false, message: "الحساب غير موجود." };
-  if (target.id === actor.id || isGeneralManagerUser(target)) {
+  if (target.id === actor.id || isEffectiveGeneralManager(target)) {
     return { ok: false, message: "لا يمكن حذف حساب المدير العام." };
   }
   saveStaffUsers(users.filter((u) => u.id !== userId));
@@ -650,7 +661,7 @@ export function purgeAuditLogsByRange(
   range: AuditPurgeRange,
   actor: StaffUser
 ): { deletedCount: number; label: string } {
-  if (!isGeneralManagerUser(actor)) {
+  if (!isEffectiveGeneralManager(actor)) {
     return { deletedCount: 0, label: "غير مصرح" };
   }
   const current = getAuditLogs();
@@ -704,7 +715,7 @@ export function purgeAuditLogsByRange(
 
 // مسح سجل تسجيل الدخول والخروج — شهري فقط (يحذف الجلسات الأقدم من 30 يومًا، ويحتفظ بالجلسات النشطة)
 export function purgeWorkSessionsMonthly(actor: StaffUser): { deletedCount: number; label: string } {
-  if (!isGeneralManagerUser(actor)) {
+  if (!isEffectiveGeneralManager(actor)) {
     return { deletedCount: 0, label: "غير مصرح" };
   }
   const current = getWorkSessions();
@@ -796,10 +807,10 @@ export function updateLeaveRequest(
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
   if (!target) return { ok: false, message: "الطلب غير موجود." };
-  if (target.employeeCode !== actor.employeeCode && !isGeneralManagerUser(actor)) {
+  if (target.employeeCode !== actor.employeeCode && !isEffectiveGeneralManager(actor)) {
     return { ok: false, message: "غير مسموح بتعديل طلب موظف آخر." };
   }
-  if (target.quickUnlockOverride === false && !isGeneralManagerUser(actor)) {
+  if (target.quickUnlockOverride === false && !isEffectiveGeneralManager(actor)) {
     return { ok: false, message: "الطلب مقفول. افتحه أولاً." };
   }
   const updatedAt = new Date().toLocaleString("ar-EG");
@@ -831,10 +842,10 @@ export function cancelLeaveRequest(
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
   if (!target) return { ok: false, message: "الطلب غير موجود." };
-  if (target.employeeCode !== actor.employeeCode && !isGeneralManagerUser(actor)) {
+  if (target.employeeCode !== actor.employeeCode && !isEffectiveGeneralManager(actor)) {
     return { ok: false, message: "غير مسموح بإلغاء طلب موظف آخر." };
   }
-  if (target.quickUnlockOverride === false && !isGeneralManagerUser(actor)) {
+  if (target.quickUnlockOverride === false && !isEffectiveGeneralManager(actor)) {
     return { ok: false, message: "الطلب مقفول. افتحه أولاً." };
   }
   writeJson(LEAVES_KEY, list.filter((l) => l.id !== leaveId), "leaves-updated");
@@ -846,7 +857,7 @@ export function deleteLeaveRequest(
   leaveId: string,
   actor: StaffUser
 ): { ok: boolean; message: string } {
-  if (!isGeneralManagerUser(actor)) {
+  if (!isEffectiveGeneralManager(actor)) {
     return { ok: false, message: "الحذف النهائي للإجازات متاح للمدير العام فقط." };
   }
   const list = getLeaveRequests();
@@ -875,7 +886,7 @@ export function canReviewLeaveRequest(reviewer: StaffUser, request: LeaveRequest
   };
 
   const reviewerRoles = rolesOf(reviewer);
-  if (isGeneralManagerUser(reviewer) || reviewerRoles.includes("general_manager")) return true;
+  if (isEffectiveGeneralManager(reviewer) || reviewerRoles.includes("general_manager")) return true;
   if (!reviewerRoles.includes("branch_manager")) return false;
 
   const code = request.employeeCode.toUpperCase();
@@ -919,9 +930,10 @@ export function reviewLeaveRequest(
 }
 
 export function returnLeaveToPending(leaveId: string, reviewer: StaffUser, reviewNote = ""): void {
-  if (!isGeneralManagerUser(reviewer)) return;
+  if (!isEffectiveGeneralManager(reviewer)) return;
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
+  if (!target) return;
   const reviewedAt = new Date().toLocaleString("ar-EG");
   const next = list.map((l) =>
     l.id === leaveId
@@ -951,7 +963,8 @@ export function quickToggleLeaveAccess(
   const target = list.find((l) => l.id === leaveId);
   if (!target) return { ok: false, message: "الطلب غير موجود." };
   const isOwner = target.employeeCode.toUpperCase() === actor.employeeCode.toUpperCase();
-  if (!isGeneralManagerUser(actor) && !isOwner) {
+  const isManager = isEffectiveGeneralManager(actor);
+  if (!isManager && !isOwner) {
     return { ok: false, message: "غير مسموح بتغيير حالة الفتح السريع لهذا الطلب." };
   }
   const next = list.map((l) =>
@@ -959,7 +972,8 @@ export function quickToggleLeaveAccess(
       ? {
           ...l,
           quickUnlockOverride: allowQuickAccess,
-          status: allowQuickAccess ? ("pending" as const) : l.status,
+          // إعادة الطلب المرفوض للمراجعة متاحة للمدير العام فقط، مش لصاحب الطلب.
+          status: allowQuickAccess && isManager ? ("pending" as const) : l.status,
           updatedAt: new Date().toLocaleString("ar-EG"),
         }
       : l
@@ -1016,7 +1030,7 @@ export function resolvePasswordReset(
   newPassword: string,
   admin: StaffUser
 ): boolean {
-  if (!isGeneralManagerUser(admin)) return false;
+  if (!isEffectiveGeneralManager(admin)) return false;
   const cleanPass = newPassword.trim();
   if (cleanPass.length < 3) return false;
   const requests = getResetRequests();
@@ -1050,7 +1064,7 @@ export function rejectPasswordReset(
   admin: StaffUser,
   adminNote = ""
 ): void {
-  if (!isGeneralManagerUser(admin)) return;
+  if (!isEffectiveGeneralManager(admin)) return;
   const requests = getResetRequests();
   const target = requests.find((r) => r.id === requestId);
   const nextReqs = requests.map((r) =>

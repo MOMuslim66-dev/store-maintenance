@@ -9,6 +9,7 @@ import Link from "next/link";
 import {
   DEFAULT_DESIGNER_CONFIG,
   DESIGNER_CONFIG_EVENT,
+  DesignerButtonIconMode,
   DesignerConfig,
   DesignerFontKey,
   DesignerImageFit,
@@ -23,6 +24,7 @@ import {
 import { isSafeImageUrl, readImageFile } from "@/lib/mediaInput";
 import { getCurrentStaff, loginStaff, logoutStaff, StaffUser } from "@/lib/authStorage";
 import { canAccessDesignStudio } from "@/lib/permissions";
+import DesignerProducts from "@/components/DesignerProducts";
 
 const FIELD =
   "mt-1 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white outline-none focus:border-emerald-400/60";
@@ -38,6 +40,7 @@ type TabKey =
   | "colors"
   | "background"
   | "layout"
+  | "products"
   | "texts"
   | "intro"
   | "tickets"
@@ -48,6 +51,7 @@ const TABS: { key: TabKey; label: string; icon: string }[] = [
   { key: "colors", label: "الألوان", icon: "🌈" },
   { key: "background", label: "الخلفية والوضوح", icon: "🖼️" },
   { key: "layout", label: "التخطيط والأقسام", icon: "📐" },
+  { key: "products", label: "الأقسام والمنتجات", icon: "🛍️" },
   { key: "texts", label: "نصوص الواجهة", icon: "✍️" },
   { key: "intro", label: "الانترو", icon: "🎬" },
   { key: "tickets", label: "صفحة الصيانة", icon: "🔧" },
@@ -371,9 +375,44 @@ function LivePreview({
                 </span>
               )}
             </div>
-            <div className="flex gap-3 text-xs font-semibold text-zinc-300">
-              <span>{texts.storeTabLabel}</span>
-              <span>{texts.maintenanceTabLabel}</span>
+            <div className="flex items-center gap-2">
+              <div className="hidden gap-2 text-[10px] font-semibold text-zinc-300 sm:flex">
+                <span>{texts.storeTabLabel}</span>
+                <span>{texts.maintenanceTabLabel}</span>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-full border border-white/15 px-2 py-1 text-[10px] font-bold text-white">
+                {theme.accountIconMode !== "text" &&
+                  (theme.accountIconUrl && isSafeImageUrl(theme.accountIconUrl) ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={theme.accountIconUrl}
+                      alt=""
+                      style={{ width: Math.min(theme.accountIconSizePx, 20), height: Math.min(theme.accountIconSizePx, 20) }}
+                      className="object-contain"
+                    />
+                  ) : (
+                    <span aria-hidden="true">👤</span>
+                  ))}
+                {theme.accountIconMode !== "icon" && <span>{texts.accountButtonLabel}</span>}
+              </div>
+              <div
+                className="flex items-center gap-1.5 rounded-full border border-white/15 px-2 py-1 text-[10px] font-bold"
+                style={{ backgroundColor: theme.cartBgColor, color: theme.cartTextColor }}
+              >
+                {theme.cartIconMode !== "text" &&
+                  (theme.cartIconUrl && isSafeImageUrl(theme.cartIconUrl) ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={theme.cartIconUrl}
+                      alt=""
+                      style={{ width: Math.min(theme.cartIconSizePx, 20), height: Math.min(theme.cartIconSizePx, 20) }}
+                      className="object-contain"
+                    />
+                  ) : (
+                    <span aria-hidden="true">🛒</span>
+                  ))}
+                {theme.cartIconMode !== "icon" && <span>{texts.cartButtonLabel}</span>}
+              </div>
             </div>
           </div>
           <div
@@ -665,6 +704,7 @@ export default function DesignerStudio() {
 
             {/* 1) الهوية والشعار */}
             {tab === "identity" ? (
+              <>
               <div className={CARD}>
                 <h2 className="text-base font-extrabold">الهوية والشعار</h2>
                 <ImageField
@@ -742,6 +782,78 @@ export default function DesignerStudio() {
                   </div>
                 </div>
               </div>
+
+              {/* أيقونات أزرار السلة والحساب */}
+              <div className={CARD}>
+                <h2 className="text-base font-extrabold">أيقونات السلة والحساب في الهيدر</h2>
+                <p className="text-xs text-zinc-400">
+                  بدّل كلمة «السلة» و«حسابي» بأيقونة جاهزة أو صورة ترفعها من جهازك / رابط مباشر،
+                  أو احتفظ بالنص أو اجمع بينهما.
+                </p>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-3 rounded-xl border border-white/10 bg-black/20 p-3">
+                    <h3 className="text-sm font-bold text-white">زر السلة</h3>
+                    <label className={LABEL}>طريقة العرض
+                      <select
+                        value={config.theme.cartIconMode}
+                        onChange={(e) =>
+                          patchTheme({ cartIconMode: e.target.value as DesignerButtonIconMode })
+                        }
+                        className={FIELD}
+                      >
+                        <option value="icon">أيقونة فقط (بدل كلمة السلة)</option>
+                        <option value="both">أيقونة + نص</option>
+                        <option value="text">نص فقط</option>
+                      </select>
+                    </label>
+                    <ImageField
+                      label="صورة/أيقونة السلة (اختياري)"
+                      value={config.theme.cartIconUrl}
+                      onChange={(v) => patchTheme({ cartIconUrl: v })}
+                      hint="اتركها فارغة لاستخدام أيقونة السلة الجاهزة، أو ارفع صورة / ضع رابط."
+                    />
+                    <SliderField
+                      label="حجم الأيقونة"
+                      value={config.theme.cartIconSizePx}
+                      min={16}
+                      max={48}
+                      suffix="px"
+                      onChange={(v) => patchTheme({ cartIconSizePx: v })}
+                    />
+                  </div>
+                  <div className="space-y-3 rounded-xl border border-white/10 bg-black/20 p-3">
+                    <h3 className="text-sm font-bold text-white">زر الحساب</h3>
+                    <label className={LABEL}>طريقة العرض
+                      <select
+                        value={config.theme.accountIconMode}
+                        onChange={(e) =>
+                          patchTheme({ accountIconMode: e.target.value as DesignerButtonIconMode })
+                        }
+                        className={FIELD}
+                      >
+                        <option value="icon">أيقونة فقط (بدل كلمة حسابي)</option>
+                        <option value="both">أيقونة + نص</option>
+                        <option value="text">نص فقط</option>
+                      </select>
+                    </label>
+                    <ImageField
+                      label="صورة/أيقونة الحساب (اختياري)"
+                      value={config.theme.accountIconUrl}
+                      onChange={(v) => patchTheme({ accountIconUrl: v })}
+                      hint="اتركها فارغة لاستخدام أيقونة الحساب الجاهزة، أو ارفع صورة / ضع رابط."
+                    />
+                    <SliderField
+                      label="حجم الأيقونة"
+                      value={config.theme.accountIconSizePx}
+                      min={16}
+                      max={48}
+                      suffix="px"
+                      onChange={(v) => patchTheme({ accountIconSizePx: v })}
+                    />
+                  </div>
+                </div>
+              </div>
+              </>
             ) : null}
 
             {/* 2) الألوان */}
@@ -900,6 +1012,8 @@ export default function DesignerStudio() {
                 </div>
               </div>
             ) : null}
+
+            {tab === "products" ? <DesignerProducts /> : null}
 
             {/* 5) نصوص الواجهة */}
             {tab === "texts" ? (

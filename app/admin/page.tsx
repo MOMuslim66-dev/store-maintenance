@@ -4,6 +4,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import AdminMediaStudio from "@/components/AdminMediaStudio";
 import LeavesSection from "@/components/admin/LeavesSection";
+import DesignerStudio from "@/components/DesignerStudio";
+import { DEFAULT_OWNER_ADMIN_THEME, getOwnerAdminTheme, ownerAdminThemeToStyle, OWNER_ADMIN_THEME_EVENT } from "@/lib/owner/ownerAdminTheme";
 import CommissionControl, { CommissionRoleType } from "@/components/admin/CommissionControl";
 import TargetBoard, { SalesMotivationCard } from "@/components/admin/TargetBoard";
 import { hasRolePermission } from "@/lib/permissions";
@@ -34,7 +36,7 @@ import {
   getStaffUsers,
   getSyncQueueCount,
   getWorkSessions,
-  isGeneralManagerUser,
+  isEffectiveGeneralManager,
   isOnlineNow,
   loginStaff,
   logoutStaff,
@@ -519,7 +521,7 @@ function QuickTicketStatusBar({
             onClick={() => onSelect(st)}
             className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
               active
-                ? "bg-emerald-400 text-zinc-950"
+                ? "bg-[var(--owner-accent,#34d399)] text-zinc-950"
                 : "border border-white/15 bg-white/[0.04] text-zinc-200 hover:bg-white/15"
             }`}
           >
@@ -558,7 +560,7 @@ function LiveDesignPreview({
   const previewProducts = sampleProducts.slice(0, 4);
 
   return (
-    <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-4">
+    <div className="space-y-3 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex gap-1.5">
           <button
@@ -586,7 +588,7 @@ function LiveDesignPreview({
             type="button"
             onClick={() => setDevice("desktop")}
             className={`rounded-full px-3 py-1.5 text-xs font-bold ${
-              device === "desktop" ? "bg-emerald-400 text-zinc-950" : "bg-white/10 text-zinc-200"
+              device === "desktop" ? "bg-[var(--owner-accent,#34d399)] text-zinc-950" : "bg-white/10 text-zinc-200"
             }`}
           >
             كمبيوتر
@@ -595,7 +597,7 @@ function LiveDesignPreview({
             type="button"
             onClick={() => setDevice("mobile")}
             className={`rounded-full px-3 py-1.5 text-xs font-bold ${
-              device === "mobile" ? "bg-emerald-400 text-zinc-950" : "bg-white/10 text-zinc-200"
+              device === "mobile" ? "bg-[var(--owner-accent,#34d399)] text-zinc-950" : "bg-white/10 text-zinc-200"
             }`}
           >
             موبايل
@@ -718,7 +720,7 @@ function LiveDesignPreview({
         <button
           type="button"
           onClick={onConfirmApply}
-          className="rounded-full bg-emerald-400 px-4 py-1.5 text-xs font-black text-zinc-950 hover:bg-emerald-300"
+          className="rounded-full bg-[var(--owner-accent,#34d399)] px-4 py-1.5 text-xs font-black text-zinc-950 hover:bg-emerald-300"
         >
           تأكيد التطبيق
         </button>
@@ -758,6 +760,7 @@ function generateNextEmployeeCode(users: StaffUser[]): string {
 
 export default function AdminPage() {
   const [currentUser, setCurrentUser] = useState<StaffUser | null>(null);
+  const [ownerAdminTheme, setOwnerAdminTheme] = useState(DEFAULT_OWNER_ADMIN_THEME);
   const [authChecked, setAuthChecked] = useState(false);
 
   const [loginUsername, setLoginUsername] = useState("");
@@ -1090,7 +1093,7 @@ export default function AdminPage() {
 
   const isGM = useMemo(() => {
     if (!currentUser) return false;
-    return isGeneralManagerUser(currentUser) || effectiveRoleKey === "general_manager";
+    return isEffectiveGeneralManager(currentUser) || effectiveRoleKey === "general_manager";
   }, [currentUser, effectiveRoleKey]);
 
   const isBranchMgr = effectiveRoleKey === "branch_manager";
@@ -1116,6 +1119,18 @@ export default function AdminPage() {
       return () => window.clearTimeout(fixTimer);
     }
   }, [allowedSections, activeSection]);
+
+  useEffect(() => {
+    const refresh = () => setOwnerAdminTheme(getOwnerAdminTheme());
+    const timer = window.setTimeout(refresh, 0);
+    window.addEventListener(OWNER_ADMIN_THEME_EVENT, refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(OWNER_ADMIN_THEME_EVENT, refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
 
   const branchNameMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -1497,7 +1512,8 @@ export default function AdminPage() {
 
   const handleAddSalesReturn = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser || !retItemInput.trim()) return;
+    if (!currentUser || !isGM || !effectivePermissions.canManageSales) return;
+    if (!retItemInput.trim()) return;
     const next: SalesReturnAlert[] = [
       {
         id: `ret-${Date.now()}`,
@@ -1931,7 +1947,8 @@ export default function AdminPage() {
 
   const handleAddManualNote = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser || !manualNoteInput.trim()) return;
+    if (!currentUser || (!isGM && !effectivePermissions.canViewAuditLog)) return;
+    if (!manualNoteInput.trim()) return;
     addAdminChangeNote(currentUser, manualNoteInput.trim(), "manual");
     setManualNoteInput("");
     reloadAllData();
@@ -2052,7 +2069,7 @@ export default function AdminPage() {
   if (!currentUser) {
     return (
       <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[#0b0c10] px-4 text-zinc-100">
-        <div className="w-full max-w-md rounded-3xl border border-white/15 bg-[#12141a] p-7 shadow-2xl">
+        <div className="w-full max-w-md rounded-3xl border border-white/15 bg-[var(--owner-surface,#12141a)] p-7 shadow-2xl">
           <div className="mb-6 text-center">
             <p className="text-xs font-bold tracking-[0.22em] text-zinc-400 uppercase">ADMIN PORTAL</p>
             <h1 className="mt-2 text-3xl font-black text-white">تسجيل دخول الإدارة</h1>
@@ -2078,6 +2095,15 @@ export default function AdminPage() {
       </div>
     );
   }
+
+  // المصمم (designer أو منسق الموقع) بدون صلاحيات إدارية بيدخل مباشرة على لوحته
+  // الخاصة من نفس رابط /admin، ومش بيوصل لإعدادات الإدارة أو بيانات الموظفين.
+  const isDesignerOnly =
+    (effectiveRoleKey === "designer" || effectiveRoleKey === "website_coordinator") && !isGM;
+  if (isDesignerOnly) {
+    return <DesignerStudio />;
+  }
+
 
   const navItems: { id: AdminSection; label: string; badge?: number }[] = [
     { id: "dashboard", label: "الرئيسية" },
@@ -2105,15 +2131,15 @@ export default function AdminPage() {
   };
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#0b0c10] text-zinc-100">
+    <div dir="rtl" className="min-h-screen bg-[#0b0c10] text-zinc-100" style={ownerAdminThemeToStyle(ownerAdminTheme)}>
       {customFontsCss && <style>{customFontsCss}</style>}
       {toastMessage && (
-        <div className="fixed bottom-5 left-5 z-50 rounded-2xl border border-white/20 bg-[#12141a] px-5 py-3 text-sm font-bold text-white shadow-2xl">
+        <div className="fixed bottom-5 left-5 z-50 rounded-2xl border border-white/20 bg-[var(--owner-surface,#12141a)] px-5 py-3 text-sm font-bold text-white shadow-2xl">
           {toastMessage}
         </div>
       )}
 
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0b0c10]/95 backdrop-blur-xl">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[var(--owner-header-bg,#0b0c10)]/95 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
             <button type="button" onClick={() => setMobileMenuOpen((v) => !v)} className="rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-xs font-bold text-white lg:hidden">القائمة</button>
@@ -2131,10 +2157,10 @@ export default function AdminPage() {
             )}
             {isGM && (
               <>
-                <button type="button" onClick={handleExportHrCsv} className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-black text-emerald-200">
+                <button type="button" onClick={handleExportHrCsv} className="rounded-full border border-[var(--owner-accent,#34d399)]/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-black text-emerald-200">
                   تصدير HR / العمولات CSV
                 </button>
-                <select value={activeBranchFilter} onChange={(e) => setActiveBranchFilter(e.target.value)} className="rounded-xl border border-white/15 bg-[#12141a] px-3 py-2 text-xs font-bold text-white outline-none">
+                <select value={activeBranchFilter} onChange={(e) => setActiveBranchFilter(e.target.value)} className="rounded-xl border border-white/15 bg-[var(--owner-surface,#12141a)] px-3 py-2 text-xs font-bold text-white outline-none">
                   {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                 </select>
               </>
@@ -2147,7 +2173,7 @@ export default function AdminPage() {
 
       <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[260px_1fr]">
         <aside className={`space-y-4 lg:block ${mobileMenuOpen ? "block" : "hidden"}`}>
-          <div className="rounded-2xl border border-white/10 bg-[#12141a] p-4">
+          <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-4">
             <div className="flex items-center gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white text-sm font-black text-zinc-950">{getInitials(currentUser.name)}</div>
               <div className="min-w-0">
@@ -2159,7 +2185,7 @@ export default function AdminPage() {
             </div>
           </div>
 
-          <nav className="space-y-1.5 rounded-2xl border border-white/10 bg-[#12141a] p-2.5">
+          <nav className="space-y-1.5 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-2.5">
             {navItems.map((item) => {
               const active = activeSection === item.id;
               return (
@@ -2190,10 +2216,10 @@ export default function AdminPage() {
           {activeSection === "dashboard" && (
             <section className="space-y-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">المنتجات</p><p className="mt-2 text-3xl font-black text-white">{products.filter((p) => matchesBranch(p.branchId)).length}</p></div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">تذاكر الصيانة</p><p className="mt-2 text-3xl font-black text-white">{filteredTickets.length}</p></div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">مرتجعات بانتظار المخزن</p><p className="mt-2 text-3xl font-black text-amber-300">{pendingReturnsCount}</p></div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">الوقت النشط (جلسة)</p><p className="mt-2 text-3xl font-black text-emerald-300">{sessionMinutesTick} د</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">المنتجات</p><p className="mt-2 text-3xl font-black text-white">{products.filter((p) => matchesBranch(p.branchId)).length}</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">تذاكر الصيانة</p><p className="mt-2 text-3xl font-black text-white">{filteredTickets.length}</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">مرتجعات بانتظار المخزن</p><p className="mt-2 text-3xl font-black text-amber-300">{pendingReturnsCount}</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">الوقت النشط (جلسة)</p><p className="mt-2 text-3xl font-black text-emerald-300">{sessionMinutesTick} د</p></div>
               </div>
 
               {isGM && (
@@ -2216,7 +2242,7 @@ export default function AdminPage() {
                 <SalesMotivationCard role="sales" code={currentUser.employeeCode} monthKey={selectedMonthKey} />
               )}
 
-              <div className="rounded-2xl border border-white/10 bg-[#12141a] p-6">
+              <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-6">
                 <h2 className="text-lg font-extrabold text-white">تغيير الرقم السري الشخصي</h2>
                 <form onSubmit={handleChangeOwnPass} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <input type="password" value={oldPassInput} onChange={(e) => setOldPassInput(e.target.value)} placeholder="الحالي" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
@@ -2231,12 +2257,12 @@ export default function AdminPage() {
           {activeSection === "store" && effectivePermissions.canManageStore && (
             <section className="space-y-6">
               <div className="flex gap-2">
-                <button type="button" onClick={() => setStoreSubTab("products")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${storeSubTab === "products" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>المنتجات</button>
-                <button type="button" onClick={() => setStoreSubTab("categories")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${storeSubTab === "categories" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الأقسام</button>
+                <button type="button" onClick={() => setStoreSubTab("products")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${storeSubTab === "products" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>المنتجات</button>
+                <button type="button" onClick={() => setStoreSubTab("categories")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${storeSubTab === "categories" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>الأقسام</button>
               </div>
               {storeSubTab === "products" ? (
                 <div className="space-y-6">
-                  <form onSubmit={handleProductSubmit} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-2 lg:grid-cols-3">
+                  <form onSubmit={handleProductSubmit} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5 sm:grid-cols-2 lg:grid-cols-3">
                     <input type="text" value={prodName} onChange={(e) => setProdName(e.target.value)} placeholder="اسم المنتج" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                     <input type="number" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} placeholder="سعر القطاعي" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                     <input type="number" value={prodWholesale} onChange={(e) => setProdWholesale(e.target.value)} placeholder="سعر الجملة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
@@ -2250,7 +2276,7 @@ export default function AdminPage() {
                   </form>
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {products.filter((p) => matchesBranch(p.branchId)).map((p) => (
-                      <div key={p.id} className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#12141a] p-4">
+                      <div key={p.id} className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-4">
                         <div>
                           <img src={isSafeMediaUrl(p.image) ? p.image : FALLBACK_IMAGE} alt={p.name} onError={(e) => { e.currentTarget.src = FALLBACK_IMAGE; }} className="h-36 w-full rounded-xl object-cover" />
                           <p className="mt-3 text-xs text-zinc-400">{p.category}</p>
@@ -2266,7 +2292,7 @@ export default function AdminPage() {
                   </div>
                 </div>
               ) : (
-                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                   <form onSubmit={handleAddCategory} className="flex gap-2">
                     <input type="text" value={newCategoryName} onChange={(e) => setNewCategoryName(e.target.value)} placeholder="اسم القسم" className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                     <button type="submit" className="rounded-xl bg-white px-5 py-2.5 text-xs font-black text-zinc-950">إضافة</button>
@@ -2275,7 +2301,7 @@ export default function AdminPage() {
                     <div key={cat} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0b0c10] px-4 py-3">
                       {editingCategoryOld === cat ? (
                         <div className="flex flex-1 gap-2">
-                          <input type="text" value={editingCategoryNew} onChange={(e) => setEditingCategoryNew(e.target.value)} className="flex-1 rounded-lg border border-white/20 bg-[#12141a] px-3 py-1.5 text-sm text-white" />
+                          <input type="text" value={editingCategoryNew} onChange={(e) => setEditingCategoryNew(e.target.value)} className="flex-1 rounded-lg border border-white/20 bg-[var(--owner-surface,#12141a)] px-3 py-1.5 text-sm text-white" />
                           <button type="button" onClick={() => handleRenameCategory(cat)} className="rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-zinc-950">حفظ</button>
                         </div>
                       ) : <span className="text-sm font-bold text-white">{cat}</span>}
@@ -2292,7 +2318,7 @@ export default function AdminPage() {
 
           {activeSection === "tickets" && effectivePermissions.canManageTickets && (
             <section className="space-y-6">
-              <form onSubmit={handleTicketSubmit} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-2 lg:grid-cols-3">
+              <form onSubmit={handleTicketSubmit} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5 sm:grid-cols-2 lg:grid-cols-3">
                 <input type="text" value={ticketId} onChange={(e) => setTicketId(e.target.value)} placeholder="كود التذكرة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                 <input type="text" value={ticketDevice} onChange={(e) => setTicketDevice(e.target.value)} placeholder="نوع الجهاز" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                 <input type="text" value={ticketTechCode} onChange={(e) => setTicketTechCode(e.target.value)} placeholder="كود الفني المميز (مثال: EMP-003)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
@@ -2304,7 +2330,7 @@ export default function AdminPage() {
                 <button type="submit" className="w-fit rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950">حفظ التذكرة</button>
               </form>
 
-              <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                 <input type="text" value={ticketSearch} onChange={(e) => setTicketSearch(e.target.value)} placeholder="بحث برقم التذكرة أو الجهاز..." className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                 {filteredTickets.map((t) => (
                   <div key={t.id} className="space-y-2.5 rounded-xl border border-white/10 bg-[#0b0c10] p-4">
@@ -2324,7 +2350,7 @@ export default function AdminPage() {
                 ))}
               </div>
 
-              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+              <div className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                 <h3 className="text-base font-extrabold text-white">أذون صرف عهدة الفنيين وشريط المرتجعات</h3>
                 <form onSubmit={handleAddCustody} className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">
                   <input type="text" value={custodyTicketId} onChange={(e) => setCustodyTicketId(e.target.value)} placeholder="رقم التذكرة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
@@ -2340,7 +2366,7 @@ export default function AdminPage() {
                       <p className="font-bold text-white">#{c.ticketId} — {c.partName} × {c.quantity}</p>
                       <p className="text-zinc-400">{c.technicianName} ({c.technicianCode}) • {CUSTODY_STATUS_LABELS[c.status]}</p>
                     </div>
-                    <select value={c.status} onChange={(e) => handleUpdateCustodyStatus(c.id, e.target.value as CustodyStatus)} className="rounded-lg border border-white/15 bg-[#12141a] px-2.5 py-1.5 text-white">
+                    <select value={c.status} onChange={(e) => handleUpdateCustodyStatus(c.id, e.target.value as CustodyStatus)} className="rounded-lg border border-white/15 bg-[var(--owner-surface,#12141a)] px-2.5 py-1.5 text-white">
                       {(Object.keys(CUSTODY_STATUS_LABELS) as CustodyStatus[]).map((st) => <option key={st} value={st}>{CUSTODY_STATUS_LABELS[st]}</option>)}
                     </select>
                   </div>
@@ -2351,24 +2377,24 @@ export default function AdminPage() {
 
           {activeSection === "warehouse" && (effectivePermissions.canManageWarehouse || isGM) && (
             <section className="space-y-6">
-              <div className="space-y-3 rounded-2xl border border-amber-500/35 bg-[#12141a] p-5">
+              <div className="space-y-3 rounded-2xl border border-amber-500/35 bg-[var(--owner-surface,#12141a)] p-5">
                 <h2 className="text-base font-extrabold text-amber-300">إشعارات مرتجعات المخزن (السيلز + الصيانة)</h2>
                 {pendingCustodyReturns.map((c) => (
                   <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
                     <span className="text-white">مرتجع صيانة #{c.ticketId}: {c.partName} × {c.quantity} ({CUSTODY_STATUS_LABELS[c.status]})</span>
-                    <button type="button" onClick={() => handleConfirmCustodyReturn(c.id)} className="rounded-lg bg-emerald-400 px-3 py-1.5 font-black text-zinc-950">تأكيد الاستلام</button>
+                    <button type="button" onClick={() => handleConfirmCustodyReturn(c.id)} className="rounded-lg bg-[var(--owner-accent,#34d399)] px-3 py-1.5 font-black text-zinc-950">تأكيد الاستلام</button>
                   </div>
                 ))}
                 {pendingSalesReturns.map((r) => (
                   <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3 text-xs">
                     <span className="text-white">مرتجع سيلز (فاتورة #{r.invoiceNo}): {r.itemName} × {r.quantity} — {r.reason}</span>
-                    <button type="button" onClick={() => handleConfirmSalesReturn(r.id)} className="rounded-lg bg-emerald-400 px-3 py-1.5 font-black text-zinc-950">تأكيد الاستلام</button>
+                    <button type="button" onClick={() => handleConfirmSalesReturn(r.id)} className="rounded-lg bg-[var(--owner-accent,#34d399)] px-3 py-1.5 font-black text-zinc-950">تأكيد الاستلام</button>
                   </div>
                 ))}
                 {pendingReturnsCount === 0 && <p className="text-xs text-zinc-400">لا توجد مرتجعات معلقة.</p>}
               </div>
 
-              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+              <div className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                 <h2 className="text-lg font-extrabold text-white">رفع شيتات كمسودات</h2>
                 <div className="flex flex-wrap gap-2">
                   <select value={sheetTarget} onChange={(e) => setSheetTarget(e.target.value as "spare_parts" | "accessories" | "tools")} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">
@@ -2391,7 +2417,7 @@ export default function AdminPage() {
               </div>
 
               {pendingDrafts.length > 0 && (
-                <div className="space-y-3 rounded-2xl border border-amber-500/30 bg-[#12141a] p-5">
+                <div className="space-y-3 rounded-2xl border border-amber-500/30 bg-[var(--owner-surface,#12141a)] p-5">
                   <h3 className="text-base font-extrabold text-amber-300">مسودات بانتظار الاعتماد ({pendingDrafts.length})</h3>
                   {pendingDrafts.map((d) => (
                     <div key={d.id} className="space-y-2 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
@@ -2412,7 +2438,7 @@ export default function AdminPage() {
                 </div>
               )}
 
-              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+              <div className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                 <h3 className="text-base font-extrabold text-white">التحويلات المخزنية</h3>
                 <form onSubmit={handleAddTransfer} className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
                   <select value={trFromBranch} onChange={(e) => setTrFromBranch(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">{branches.filter((b) => b.id !== "ALL").map((b) => <option key={b.id} value={b.id}>من: {b.name}</option>)}</select>
@@ -2439,12 +2465,12 @@ export default function AdminPage() {
           {activeSection === "sales" && effectivePermissions.canManageSales && (
             <section className="space-y-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">مبيعات الشهر</p><p className="mt-2 text-2xl font-black text-white">{totalMonthSalesAmount} ج.م</p></div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><p className="text-xs text-zinc-400">العمولات المؤكدة (بعد التارجت)</p><p className="mt-2 text-2xl font-black text-emerald-300">{totalMonthCommissions} ج.م</p></div>
-                <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5"><label className="text-xs text-zinc-400">الشهر</label><input type="month" value={selectedMonthKey} onChange={(e) => setSelectedMonthKey(e.target.value)} className="mt-2 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-sm text-white" /></div>
+                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">مبيعات الشهر</p><p className="mt-2 text-2xl font-black text-white">{totalMonthSalesAmount} ج.م</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">العمولات المؤكدة (بعد التارجت)</p><p className="mt-2 text-2xl font-black text-emerald-300">{totalMonthCommissions} ج.م</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><label className="text-xs text-zinc-400">الشهر</label><input type="month" value={selectedMonthKey} onChange={(e) => setSelectedMonthKey(e.target.value)} className="mt-2 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-sm text-white" /></div>
               </div>
 
-              <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                 <h3 className="text-sm font-extrabold text-white">بحث في المتاح (للقراءة فقط)</h3>
                 <input type="text" value={salesStockSearch} onChange={(e) => setSalesStockSearch(e.target.value)} placeholder="ابحث عن قطعة غيار أو كابل أو إكسسوار..." className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2 text-xs text-white" />
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -2457,7 +2483,7 @@ export default function AdminPage() {
                 </div>
               </div>
 
-              <form onSubmit={handleAddSale} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-5">
+              <form onSubmit={handleAddSale} className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5 sm:grid-cols-5">
                 <input type="text" value={saleItemName} onChange={(e) => setSaleItemName(e.target.value)} placeholder="اسم الصنف" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
                 <input type="text" value={saleInvoiceNo} onChange={(e) => setSaleInvoiceNo(e.target.value)} placeholder="رقم الفاتورة" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
                 <input type="number" value={saleAmount} onChange={(e) => setSaleAmount(e.target.value)} placeholder="القيمة (ج.م)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white" />
@@ -2465,7 +2491,7 @@ export default function AdminPage() {
                 <button type="submit" className="rounded-xl bg-white px-4 py-2.5 text-xs font-black text-zinc-950">تأكيد بيع</button>
               </form>
 
-              <form onSubmit={handleAddSalesReturn} className="grid grid-cols-1 gap-2.5 rounded-2xl border border-white/10 bg-[#12141a] p-5 sm:grid-cols-5">
+              <form onSubmit={handleAddSalesReturn} className="grid grid-cols-1 gap-2.5 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5 sm:grid-cols-5">
                 <input type="text" value={retInvoiceInput} onChange={(e) => setRetInvoiceInput(e.target.value)} placeholder="رقم فاتورة المرتجع" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
                 <input type="text" value={retItemInput} onChange={(e) => setRetItemInput(e.target.value)} placeholder="الصنف المرتجع" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
                 <input type="number" value={retQtyInput} onChange={(e) => setRetQtyInput(e.target.value)} placeholder="الكمية" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
@@ -2473,7 +2499,7 @@ export default function AdminPage() {
                 <button type="submit" className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-xs font-black text-amber-200">إرسال مرتجع للمخزن</button>
               </form>
 
-              <div className="space-y-2 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+              <div className="space-y-2 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                 {monthSales.map((s) => (
                   <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0b0c10] p-3.5 text-xs">
                     <div>
@@ -2496,12 +2522,12 @@ export default function AdminPage() {
               <div className="flex flex-wrap gap-2">
                 {effectivePermissions.canManageSettings && (
                   <>
-                    <button type="button" onClick={() => setSettingsSubTab("design")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "design" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>استوديو المنسق (متجر / صيانة)</button>
-                    <button type="button" onClick={() => setSettingsSubTab("media")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "media" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>Intro والتنبيهات واللوجو</button>
-                    <button type="button" onClick={() => setSettingsSubTab("branding")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "branding" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الخلفية والأبعاد</button>
+                    <button type="button" onClick={() => setSettingsSubTab("design")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "design" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>استوديو المنسق (متجر / صيانة)</button>
+                    <button type="button" onClick={() => setSettingsSubTab("media")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "media" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>Intro والتنبيهات واللوجو</button>
+                    <button type="button" onClick={() => setSettingsSubTab("branding")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "branding" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>الخلفية والأبعاد</button>
                   </>
                 )}
-                {isGM && <button type="button" onClick={() => setSettingsSubTab("branches")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "branches" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الفروع</button>}
+                {isGM && <button type="button" onClick={() => setSettingsSubTab("branches")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${settingsSubTab === "branches" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>الفروع</button>}
               </div>
 
               {settingsSubTab === "media" && effectivePermissions.canManageSettings && (
@@ -2510,7 +2536,7 @@ export default function AdminPage() {
 
               {settingsSubTab === "design" && effectivePermissions.canManageSettings && (
                 <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1.05fr_0.95fr]">
-                  <form onSubmit={handleSaveSettings} className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                  <form onSubmit={handleSaveSettings} className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <input type="text" value={settings.siteName} onChange={(e) => setSettings({ ...settings, siteName: e.target.value })} placeholder="اسم الموقع" className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-sm text-white" />
                       <label className="flex items-center gap-2 rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs font-bold">
@@ -2565,28 +2591,28 @@ export default function AdminPage() {
                           value={draftDesignExt.whatsappNumber}
                           onChange={(e) => setDraftDesignExt({ ...draftDesignExt, whatsappNumber: e.target.value })}
                           placeholder="رقم واتساب بالكود الدولي (مثال: 201234567890)"
-                          className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-xs text-white"
+                          className="rounded-lg border border-white/15 bg-[var(--owner-surface,#12141a)] px-3 py-1.5 text-xs text-white"
                         />
                         <input
                           type="email"
                           value={draftDesignExt.contactEmail}
                           onChange={(e) => setDraftDesignExt({ ...draftDesignExt, contactEmail: e.target.value })}
                           placeholder="البريد الإلكتروني"
-                          className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-xs text-white"
+                          className="rounded-lg border border-white/15 bg-[var(--owner-surface,#12141a)] px-3 py-1.5 text-xs text-white"
                         />
                         <input
                           type="url"
                           value={draftDesignExt.instagramUrl}
                           onChange={(e) => setDraftDesignExt({ ...draftDesignExt, instagramUrl: e.target.value })}
                           placeholder="رابط إنستجرام"
-                          className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-xs text-white"
+                          className="rounded-lg border border-white/15 bg-[var(--owner-surface,#12141a)] px-3 py-1.5 text-xs text-white"
                         />
                         <input
                           type="url"
                           value={draftDesignExt.tiktokUrl}
                           onChange={(e) => setDraftDesignExt({ ...draftDesignExt, tiktokUrl: e.target.value })}
                           placeholder="رابط تيك توك"
-                          className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-xs text-white"
+                          className="rounded-lg border border-white/15 bg-[var(--owner-surface,#12141a)] px-3 py-1.5 text-xs text-white"
                         />
                       </div>
                     </div>
@@ -2608,7 +2634,7 @@ export default function AdminPage() {
               )}
 
               {settingsSubTab === "branding" && effectivePermissions.canManageSettings && (
-                <form onSubmit={handleSaveSettings} className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <form onSubmit={handleSaveSettings} className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <input type="text" value={settings.bgImage} onChange={(e) => setSettings({ ...settings, bgImage: e.target.value })} placeholder="رابط صورة الخلفية" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                     <select value={branding.categoriesPosition} onChange={(e) => setBranding({ ...branding, categoriesPosition: e.target.value as BrandingLayoutConfig["categoriesPosition"] })} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">
@@ -2628,7 +2654,7 @@ export default function AdminPage() {
               )}
 
               {settingsSubTab === "branches" && isGM && (
-                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                   <form onSubmit={handleAddBranch} className="flex flex-wrap gap-2">
                     <input type="text" value={newBranchName} onChange={(e) => setNewBranchName(e.target.value)} placeholder="اسم الفرع" className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                     <input type="text" value={newBranchLocation} onChange={(e) => setNewBranchLocation(e.target.value)} placeholder="العنوان" className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
@@ -2648,15 +2674,15 @@ export default function AdminPage() {
           {activeSection === "users" && effectivePermissions.canManageUsers && (
             <section className="space-y-6">
               <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => setUsersSubTab("employees")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${usersSubTab === "employees" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الموظفون</button>
-                <button type="button" onClick={() => setUsersSubTab("resets")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${usersSubTab === "resets" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>طلبات الاسترجاع</button>
-                <button type="button" onClick={() => setUsersSubTab("sessions")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${usersSubTab === "sessions" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>سجل الدخول والخروج</button>
+                <button type="button" onClick={() => setUsersSubTab("employees")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${usersSubTab === "employees" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>الموظفون</button>
+                <button type="button" onClick={() => setUsersSubTab("resets")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${usersSubTab === "resets" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>طلبات الاسترجاع</button>
+                <button type="button" onClick={() => setUsersSubTab("sessions")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${usersSubTab === "sessions" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>سجل الدخول والخروج</button>
               </div>
 
               {usersSubTab === "employees" && (
                 <div className="space-y-6">
                   {isGM && (
-                    <form onSubmit={handleSaveStaffUser} className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                    <form onSubmit={handleSaveStaffUser} className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                         <input type="text" value={empCode} onChange={(e) => setEmpCode(e.target.value)} placeholder="الكود (مثال: S1 أو A1)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                         <input type="text" value={empName} onChange={(e) => setEmpName(e.target.value)} placeholder="الاسم" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
@@ -2679,7 +2705,7 @@ export default function AdminPage() {
                                   setEmpSecondaryRoles(next);
                                   setEmpPerms(buildPermissionsForExtendedRole(empRole, getPermissionsForRole(empRole), next));
                                 }}
-                                className={`rounded-full px-3.5 py-1.5 text-[11px] font-bold transition ${picked ? "bg-emerald-500 text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300 hover:border-white/30"}`}
+                                className={`rounded-full px-3.5 py-1.5 text-[11px] font-bold transition ${picked ? "bg-emerald-500 text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300 hover:border-white/30"}`}
                               >
                                 {EXTENDED_ROLE_LABELS[r]}
                               </button>
@@ -2698,10 +2724,10 @@ export default function AdminPage() {
                     </form>
                   )}
 
-                  <input type="text" value={staffSearch} onChange={(e) => setStaffSearch(e.target.value)} placeholder="بحث سريع بالكود أو اليوزر أو الاسم..." className="w-full rounded-xl border border-white/15 bg-[#12141a] px-4 py-2.5 text-sm text-white" />
+                  <input type="text" value={staffSearch} onChange={(e) => setStaffSearch(e.target.value)} placeholder="بحث سريع بالكود أو اليوزر أو الاسم..." className="w-full rounded-xl border border-white/15 bg-[var(--owner-surface,#12141a)] px-4 py-2.5 text-sm text-white" />
 
                   {filteredStaff.map((u) => (
-                    <div key={u.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-4 text-sm">
+                    <div key={u.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-4 text-sm">
                       <div>
                         <p className="font-extrabold text-white">{u.name} <span className="font-mono text-xs text-zinc-400">({u.employeeCode})</span></p>
                         <p className="text-xs text-zinc-400">{getStaffDisplayRole(u, staffMetaMap)} • {u.active ? "نشط" : "موقوف"}</p>
@@ -2710,7 +2736,7 @@ export default function AdminPage() {
                         <div className="flex gap-2">
                           <button type="button" onClick={() => handleToggleStaffActive(u)} className="rounded-lg border border-amber-500/35 px-3 py-1.5 text-xs text-amber-200">{u.active ? "إيقاف" : "تفعيل"}</button>
                           <button type="button" onClick={() => handleStartEditStaff(u)} className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-white">تعديل</button>
-                          {u.id !== currentUser.id && !isGeneralManagerUser(u) && <button type="button" onClick={() => handleDeleteStaff(u)} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-xs text-rose-300">حذف/أرشفة</button>}
+                          {u.id !== currentUser.id && !isEffectiveGeneralManager(u) && <button type="button" onClick={() => handleDeleteStaff(u)} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-xs text-rose-300">حذف/أرشفة</button>}
                         </div>
                       )}
                     </div>
@@ -2719,13 +2745,13 @@ export default function AdminPage() {
               )}
 
               {usersSubTab === "resets" && (
-                <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <div className="space-y-3 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                   {resetRequests.map((r) => (
                     <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0b0c10] p-4 text-xs">
                       <span>{r.employeeCode} ({r.username}) — {r.status}</span>
                       {r.status === "pending" && isGM && (
                         <div className="flex gap-2">
-                          <input type="password" value={resetPasswordsMap[r.id] || ""} onChange={(e) => setResetPasswordsMap((prev) => ({ ...prev, [r.id]: e.target.value }))} placeholder="باسورد جديد" className="rounded-lg border border-white/15 bg-[#12141a] px-3 py-1.5 text-white" />
+                          <input type="password" value={resetPasswordsMap[r.id] || ""} onChange={(e) => setResetPasswordsMap((prev) => ({ ...prev, [r.id]: e.target.value }))} placeholder="باسورد جديد" className="rounded-lg border border-white/15 bg-[var(--owner-surface,#12141a)] px-3 py-1.5 text-white" />
                           <button type="button" onClick={() => handleResolveReset(r.id)} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">تعيين</button>
                           <button type="button" onClick={() => handleRejectReset(r.id)} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-rose-300">رفض</button>
                         </div>
@@ -2736,7 +2762,7 @@ export default function AdminPage() {
               )}
 
               {usersSubTab === "sessions" && (
-                <div className="space-y-3 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <div className="space-y-3 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                   {isGM && (
                     <div className="flex flex-wrap items-center gap-2">
                       <input type="month" value={sessionPurgeMonth} onChange={(e) => setSessionPurgeMonth(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white" />
@@ -2768,11 +2794,11 @@ export default function AdminPage() {
           {activeSection === "audit" && effectivePermissions.canViewAuditLog && (
             <section className="space-y-6">
               <div className="flex gap-2">
-                <button type="button" onClick={() => setAuditSubTab("logs")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${auditSubTab === "logs" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>سجل التحركات</button>
-                <button type="button" onClick={() => setAuditSubTab("notes")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${auditSubTab === "notes" ? "bg-white text-zinc-950" : "border border-white/15 bg-[#12141a] text-zinc-300"}`}>الملاحظات</button>
+                <button type="button" onClick={() => setAuditSubTab("logs")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${auditSubTab === "logs" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>سجل التحركات</button>
+                <button type="button" onClick={() => setAuditSubTab("notes")} className={`rounded-full px-5 py-2 text-xs font-extrabold ${auditSubTab === "notes" ? "bg-white text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300"}`}>الملاحظات</button>
               </div>
               {auditSubTab === "logs" ? (
-                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                   <div className="flex flex-wrap gap-2">
                     <select value={auditUserFilter} onChange={(e) => setAuditUserFilter(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-xs text-white">
                       <option value="ALL">الكل (بما فيهم الأكواد التاريخية)</option>
@@ -2800,7 +2826,7 @@ export default function AdminPage() {
                   ))}
                 </div>
               ) : (
-                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-5">
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
                   <form onSubmit={handleAddManualNote} className="flex gap-2">
                     <input type="text" value={manualNoteInput} onChange={(e) => setManualNoteInput(e.target.value)} placeholder="ملاحظة..." className="flex-1 rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                     <button type="submit" className="rounded-xl bg-white px-5 py-2.5 text-xs font-black text-zinc-950">حفظ</button>

@@ -3,17 +3,19 @@
 // ⚠️ ملاحظة مهمة عن الأمان:
 // هذه الطبقة تعمل حاليًا على localStorage (بيانات محلية في المتصفح) لأن المشروع كله
 // يعمل بدون سيرفر. عند الانتقال للاستضافة الكاملة، انقل الدوال التالية إلى API Routes
-// مع قاعدة بيانات (مثل Prisma + Postgres) وتشفير كلمات السر بـ bcrypt.
+// مع قاعدة بيانات (مثل Prisma + Postgres) وتشفير كلمات السر بـ bcrypt/argon2.
 // كل الدوال هنا مصممة بنفس التوقيع (Promise/متزامن) لتسهيل الاستبدال لاحقًا:
-//   registerCustomer / loginCustomer / logoutCustomer / getCurrentCustomer
-//   toggleFavorite / getFavoriteIds / addReview / getProductReviews
-//   requestCustomerReset / getCustomerResetRequests / resolveCustomerReset
+// registerCustomer / loginCustomer / logoutCustomer / getCurrentCustomer
+// toggleFavorite / getFavoriteIds / addReview / getProductReviews
+// requestCustomerReset / getCustomerResetRequests / resolveCustomerReset
 //
 // مفاتيح التخزين:
-//   bebo_masr_customers_v1
-//   bebo_masr_customer_session_v1
-//   bebo_masr_customer_reviews_v1
-//   bebo_masr_customer_reset_requests_v1
+// bebo_masr_customers_v1
+// bebo_masr_customer_session_v1
+// bebo_masr_customer_reviews_v1
+// bebo_masr_customer_reset_requests_v1
+
+import { getCurrentStaff, isEffectiveGeneralManager } from "@/lib/authStorage";
 
 export interface Customer {
   id: string;
@@ -61,9 +63,12 @@ const RESET_KEY = "bebo_masr_customer_reset_requests_v1";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_PATTERN = /^[0-9+\-\s]{7,20}$/;
+const PASSWORD_SALT = "bebo_masr_salt_v1";
 
 function canUseStorage(): boolean {
-  return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+  return (
+    typeof window !== "undefined" && typeof window.localStorage !== "undefined"
+  );
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -80,20 +85,40 @@ function writeJson(key: string, value: unknown, eventName?: string): void {
   if (!canUseStorage()) return;
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
-    if (eventName) window.dispatchEvent(new Event(eventName));
+    if (eventName) {
+      window.dispatchEvent(new Event(eventName));
+    }
   } catch {
     // تجاهل امتلاء التخزين
   }
 }
 
-// تشفير بسيط (ليس بديلًا عن bcrypt على السيرفر) — يمنع قراءة كلمة السر كنص صريح
+function sanitizeText(value: unknown, fallback: string, maxLen: number): string {
+  if (typeof value !== "string") return fallback;
+  const cleaned = value.replace(/[\r\n]+/g, " ").trim();
+  return cleaned ? cleaned.slice(0, maxLen) : fallback;
+}
+
+function normalizeEmail(email: string): string {
+  return String(email || "").trim().toLowerCase().slice(0, 160);
+}
+
+function normalizeTicketCode(code: string): string {
+  return String(code || "").trim().toUpperCase().replace(/^#/, "").slice(0, 40);
+}
+
+// تشفير محلي (ليس بديلًا عن bcrypt/argon2 على السيرفر) — يمنع قراءة كلمة السر كنص صريح
 export function hashCustomerPassword(password: string): string {
-  const value = `bebo:${password}`;
-  let hash = 5381;
+  const value = `${PASSWORD_SALT}:${String(password ?? "")}`;
+  let h1 = 5381;
+  let h2 = 2166136261;
   for (let i = 0; i < value.length; i += 1) {
-    hash = (hash * 33) ^ value.charCodeAt(i);
+    const code = value.charCodeAt(i);
+    h1 = ((h1 << 5) + h1) ^ code;
+    h2 ^= code;
+    h2 = Math.imul(h2, 16777619);
   }
-  return `h1$${(hash >>> 0).toString(36)}$${value.length}`;
+  return `h2$${(h1 >>> 0).toString(36)}$${(h2 >>> 0).toString(36)}$${value.length}`;
 }
 
 export function getCustomers(): Customer[] {
@@ -106,7 +131,7 @@ function saveCustomers(list: Customer[]): void {
 }
 
 export function normalizePhone(phone: string): string {
-  return (phone || "").replace(/[^\d+]/g, "");
+  return String(phone || "").replace(/[^\d+]/g, "").slice(0, 20);
 }
 
 export function getCurrentCustomer(): Customer | null {
@@ -121,21 +146,27 @@ export function registerCustomer(input: {
   email: string;
   password: string;
 }): CustomerResult {
-  const name = input.name.trim();
+  const name = sanitizeText(input.name, "", 100);
   const phone = normalizePhone(input.phone);
-  const email = input.email.trim().toLowerCase();
-  const password = input.password;
+  const email = normalizeEmail(input.email);
+  const password = String(input.password ?? "");
 
   if (name.length < 2) return { ok: false, message: "الاسم قصير جدًا." };
-  if (!PHONE_PATTERN.test(phone)) return { ok: false, message: "رقم الهاتف غير صحيح." };
-  if (email && !EMAIL_PATTERN.test(email)) return { ok: false, message: "البريد الإلكتروني غير صحيح." };
-  if (password.length < 6) return { ok: false, message: "كلمة السر يجب أن تكون 6 أحرف على الأقل." };
+  if (!PHONE_PATTERN.test(phone)) {
+    return { ok: false, message: "رقم الهاتف غير صحيح." };
+  }
+  if (email && !EMAIL_PATTERN.test(email)) {
+    return { ok: false, message: "البريد الإلكتروني غير صحيح." };
+  }
+  if (password.length < 6) {
+    return { ok: false, message: "كلمة السر يجب أن تكون 6 أحرف على الأقل." };
+  }
 
   const customers = getCustomers();
   if (customers.some((c) => c.phone === phone)) {
     return { ok: false, message: "رقم الهاتف مسجّل بالفعل. جرّب تسجيل الدخول." };
   }
-  if (email && customers.some((c) => c.email === email)) {
+  if (email && customers.some((c) => normalizeEmail(c.email) === email)) {
     return { ok: false, message: "البريد الإلكتروني مسجّل بالفعل." };
   }
 
@@ -155,15 +186,17 @@ export function registerCustomer(input: {
 }
 
 export function loginCustomer(identifier: string, password: string): CustomerResult {
-  const key = identifier.trim().toLowerCase();
+  const key = normalizeEmail(identifier);
   const phoneKey = normalizePhone(identifier);
-  if (!key) return { ok: false, message: "أدخل رقم الهاتف أو البريد الإلكتروني." };
+  if (!key) {
+    return { ok: false, message: "أدخل رقم الهاتف أو البريد الإلكتروني." };
+  }
 
   const customer = getCustomers().find(
-    (c) => c.phone === phoneKey || (c.email && c.email === key)
+    (c) => c.phone === phoneKey || (c.email && normalizeEmail(c.email) === key)
   );
   if (!customer) return { ok: false, message: "لا يوجد حساب بهذه البيانات." };
-  if (customer.passwordHash !== hashCustomerPassword(password)) {
+  if (customer.passwordHash !== hashCustomerPassword(String(password ?? ""))) {
     return { ok: false, message: "كلمة السر غير صحيحة." };
   }
 
@@ -173,29 +206,57 @@ export function loginCustomer(identifier: string, password: string): CustomerRes
 
 export function logoutCustomer(): void {
   if (!canUseStorage()) return;
-  window.localStorage.removeItem(SESSION_KEY);
-  window.dispatchEvent(new Event("customer-session-updated"));
+  try {
+    window.localStorage.removeItem(SESSION_KEY);
+    window.dispatchEvent(new Event("customer-session-updated"));
+  } catch {
+    // تجاهل أخطاء التخزين
+  }
 }
 
 export function updateCustomerProfile(
   customerId: string,
   patch: Partial<Pick<Customer, "name" | "phone" | "email">>
 ): CustomerResult {
+  const session = getCurrentCustomer();
+  if (!session || session.id !== customerId) {
+    return { ok: false, message: "يرجى تسجيل الدخول أولاً." };
+  }
   const customers = getCustomers();
   const target = customers.find((c) => c.id === customerId);
   if (!target) return { ok: false, message: "الحساب غير موجود." };
 
-  const nextPhone = patch.phone !== undefined ? normalizePhone(patch.phone) : target.phone;
-  if (!PHONE_PATTERN.test(nextPhone)) return { ok: false, message: "رقم الهاتف غير صحيح." };
+  const nextPhone =
+    patch.phone !== undefined ? normalizePhone(patch.phone) : target.phone;
+  if (!PHONE_PATTERN.test(nextPhone)) {
+    return { ok: false, message: "رقم الهاتف غير صحيح." };
+  }
   if (customers.some((c) => c.id !== customerId && c.phone === nextPhone)) {
     return { ok: false, message: "رقم الهاتف مستخدم لحساب آخر." };
   }
 
+  const nextEmail =
+    patch.email !== undefined
+      ? normalizeEmail(patch.email)
+      : normalizeEmail(target.email);
+  if (nextEmail && !EMAIL_PATTERN.test(nextEmail)) {
+    return { ok: false, message: "البريد الإلكتروني غير صحيح." };
+  }
+  if (
+    nextEmail &&
+    customers.some((c) => c.id !== customerId && normalizeEmail(c.email) === nextEmail)
+  ) {
+    return { ok: false, message: "البريد الإلكتروني مستخدم لحساب آخر." };
+  }
+
   const updated: Customer = {
     ...target,
-    name: patch.name !== undefined ? patch.name.trim() || target.name : target.name,
+    name:
+      patch.name !== undefined
+        ? sanitizeText(patch.name, target.name, 100)
+        : target.name,
     phone: nextPhone,
-    email: patch.email !== undefined ? patch.email.trim().toLowerCase() : target.email,
+    email: nextEmail,
   };
   saveCustomers(customers.map((c) => (c.id === customerId ? updated : c)));
   return { ok: true, message: "تم تحديث البيانات.", customer: updated };
@@ -206,16 +267,27 @@ export function changeCustomerPassword(
   oldPassword: string,
   newPassword: string
 ): CustomerResult {
-  if (newPassword.length < 6) {
-    return { ok: false, message: "كلمة السر الجديدة يجب أن تكون 6 أحرف على الأقل." };
+  const session = getCurrentCustomer();
+  if (!session || session.id !== customerId) {
+    return { ok: false, message: "يرجى تسجيل الدخول أولاً." };
+  }
+  const nextPass = String(newPassword ?? "");
+  if (nextPass.length < 6) {
+    return {
+      ok: false,
+      message: "كلمة السر الجديدة يجب أن تكون 6 أحرف على الأقل.",
+    };
   }
   const customers = getCustomers();
   const target = customers.find((c) => c.id === customerId);
   if (!target) return { ok: false, message: "الحساب غير موجود." };
-  if (target.passwordHash !== hashCustomerPassword(oldPassword)) {
+  if (target.passwordHash !== hashCustomerPassword(String(oldPassword ?? ""))) {
     return { ok: false, message: "كلمة السر الحالية غير صحيحة." };
   }
-  const updated: Customer = { ...target, passwordHash: hashCustomerPassword(newPassword) };
+  const updated: Customer = {
+    ...target,
+    passwordHash: hashCustomerPassword(nextPass),
+  };
   saveCustomers(customers.map((c) => (c.id === customerId ? updated : c)));
   return { ok: true, message: "تم تغيير كلمة السر.", customer: updated };
 }
@@ -226,30 +298,49 @@ export function getFavoriteIds(customerId: string | null): number[] {
   if (!customerId) return [];
   const customer = getCustomers().find((c) => c.id === customerId);
   if (!customer || !Array.isArray(customer.favorites)) return [];
-  return customer.favorites;
+  return customer.favorites.filter((id) => typeof id === "number" && Number.isFinite(id));
 }
 
-export function toggleFavorite(customerId: string, productId: number): { added: boolean; ids: number[] } {
+export function toggleFavorite(
+  customerId: string,
+  productId: number
+): { added: boolean; ids: number[] } {
+  const cleanProductId = Number(productId);
+  if (!Number.isFinite(cleanProductId)) return { added: false, ids: [] };
+  const session = getCurrentCustomer();
+  if (!session || session.id !== customerId) return { added: false, ids: [] };
+
   const customers = getCustomers();
   const target = customers.find((c) => c.id === customerId);
   if (!target) return { added: false, ids: [] };
   const current = Array.isArray(target.favorites) ? target.favorites : [];
-  const exists = current.includes(productId);
-  const ids = exists ? current.filter((id) => id !== productId) : [productId, ...current];
-  saveCustomers(customers.map((c) => (c.id === customerId ? { ...c, favorites: ids } : c)));
+  const exists = current.includes(cleanProductId);
+  const ids = exists
+    ? current.filter((id) => id !== cleanProductId)
+    : [cleanProductId, ...current];
+  saveCustomers(
+    customers.map((c) => (c.id === customerId ? { ...c, favorites: ids } : c))
+  );
   return { added: !exists, ids };
 }
 
-export function attachTicketToCustomer(customerId: string, ticketCode: string): void {
-  const code = ticketCode.trim().toUpperCase();
+export function attachTicketToCustomer(
+  customerId: string,
+  ticketCode: string
+): void {
+  const code = normalizeTicketCode(ticketCode);
   if (!code) return;
   const customers = getCustomers();
   const target = customers.find((c) => c.id === customerId);
   if (!target) return;
-  const current = Array.isArray(target.ticketCodes) ? target.ticketCodes : [];
+  const current = Array.isArray(target.ticketCodes)
+    ? target.ticketCodes.map(normalizeTicketCode).filter(Boolean)
+    : [];
   if (current.includes(code)) return;
   saveCustomers(
-    customers.map((c) => (c.id === customerId ? { ...c, ticketCodes: [code, ...current] } : c))
+    customers.map((c) =>
+      c.id === customerId ? { ...c, ticketCodes: [code, ...current] } : c
+    )
   );
 }
 
@@ -264,11 +355,16 @@ export function getProductReviews(productId: number): CustomerReview[] {
   return getCustomerReviews().filter((r) => r.productId === productId);
 }
 
-export function getProductRating(productId: number): { average: number; count: number } {
+export function getProductRating(
+  productId: number
+): { average: number; count: number } {
   const reviews = getProductReviews(productId);
   if (reviews.length === 0) return { average: 0, count: 0 };
-  const total = reviews.reduce((sum, r) => sum + r.rating, 0);
-  return { average: Math.round((total / reviews.length) * 10) / 10, count: reviews.length };
+  const total = reviews.reduce((sum, r) => sum + (Number(r.rating) || 0), 0);
+  return {
+    average: Math.round((total / reviews.length) * 10) / 10,
+    count: reviews.length,
+  };
 }
 
 export function addReview(input: {
@@ -278,10 +374,13 @@ export function addReview(input: {
   rating: number;
   comment: string;
 }): CustomerResult {
-  const rating = Math.max(1, Math.min(5, Math.round(Number(input.rating) || 0)));
-  const comment = input.comment.trim();
-  if (!rating) return { ok: false, message: "اختر تقييمًا من 1 إلى 5." };
-  if (comment.length > 600) return { ok: false, message: "التعليق طويل جدًا." };
+  const session = getCurrentCustomer();
+  if (!session || session.id !== input.customerId) {
+    return { ok: false, message: "يرجى تسجيل الدخول لإضافة تقييم." };
+  }
+  const rating = Math.max(0, Math.min(5, Math.round(Number(input.rating) || 0)));
+  const comment = sanitizeText(input.comment, "", 600);
+  if (rating < 1) return { ok: false, message: "اختر تقييمًا من 1 إلى 5." };
 
   const reviews = getCustomerReviews();
   const already = reviews.find(
@@ -291,7 +390,7 @@ export function addReview(input: {
     id: already?.id || `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     productId: input.productId,
     customerId: input.customerId,
-    customerName: input.customerName || "عميل",
+    customerName: sanitizeText(session.name, "عميل", 80),
     rating,
     comment,
     createdAt: new Date().toLocaleString("ar-EG"),
@@ -303,12 +402,20 @@ export function addReview(input: {
   return { ok: true, message: "تم إرسال التقييم." };
 }
 
-export function deleteReview(reviewId: string): void {
+export function deleteReview(reviewId: string): boolean {
+  const session = getCurrentCustomer();
+  const staff = getCurrentStaff();
+  const reviews = getCustomerReviews();
+  const target = reviews.find((r) => r.id === reviewId);
+  if (!target) return false;
+  const isOwner = Boolean(session && session.id === target.customerId);
+  if (!isOwner && !isEffectiveGeneralManager(staff)) return false;
   writeJson(
     REVIEWS_KEY,
-    getCustomerReviews().filter((r) => r.id !== reviewId),
+    reviews.filter((r) => r.id !== reviewId),
     "reviews-updated"
   );
+  return true;
 }
 
 // ---------- طلبات استعادة كلمة السر ----------
@@ -322,11 +429,18 @@ export function requestCustomerReset(input: {
   contact: string;
   method: "phone" | "email";
 }): CustomerResult {
-  const contact = input.method === "phone" ? normalizePhone(input.contact) : input.contact.trim().toLowerCase();
-  if (!contact) return { ok: false, message: "أدخل رقم الهاتف أو البريد الإلكتروني." };
+  const method: "phone" | "email" =
+    input.method === "email" ? "email" : "phone";
+  const contact =
+    method === "phone"
+      ? normalizePhone(input.contact)
+      : normalizeEmail(input.contact);
+  if (!contact) {
+    return { ok: false, message: "أدخل رقم الهاتف أو البريد الإلكتروني." };
+  }
 
   const customer = getCustomers().find((c) =>
-    input.method === "phone" ? c.phone === contact : c.email === contact
+    method === "phone" ? c.phone === contact : normalizeEmail(c.email) === contact
   );
   if (!customer) {
     // لا نكشف وجود الحساب من عدمه لأسباب أمنية
@@ -336,18 +450,24 @@ export function requestCustomerReset(input: {
   const pending = getCustomerResetRequests().find(
     (r) => r.customerId === customer.id && r.status === "pending"
   );
-  if (pending) return { ok: true, message: "لديك طلب قائم بالفعل، سيتم التواصل معك." };
+  if (pending) {
+    return { ok: true, message: "لديك طلب قائم بالفعل، سيتم التواصل معك." };
+  }
 
   const entry: CustomerResetRequest = {
     id: `creset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     customerId: customer.id,
     customerName: customer.name,
-    method: input.method,
+    method,
     contact,
     status: "pending",
     createdAt: new Date().toLocaleString("ar-EG"),
   };
-  writeJson(RESET_KEY, [entry, ...getCustomerResetRequests()].slice(0, 500), "customer-reset-updated");
+  writeJson(
+    RESET_KEY,
+    [entry, ...getCustomerResetRequests()].slice(0, 500),
+    "customer-reset-updated"
+  );
   return { ok: true, message: "تم إرسال الطلب." };
 }
 
@@ -356,17 +476,34 @@ export function resolveCustomerReset(
   status: "resolved" | "rejected",
   note = ""
 ): void {
+  if (!isEffectiveGeneralManager(getCurrentStaff())) return;
+  const cleanNote = sanitizeText(note, "", 240);
   const next = getCustomerResetRequests().map((r) =>
     r.id === requestId
-      ? { ...r, status, resolvedAt: new Date().toLocaleString("ar-EG"), note }
+      ? {
+          ...r,
+          status,
+          resolvedAt: new Date().toLocaleString("ar-EG"),
+          note: cleanNote,
+        }
       : r
   );
   writeJson(RESET_KEY, next, "customer-reset-updated");
 }
 
-export function resetCustomerPasswordByRequest(requestId: string, newPassword: string): CustomerResult {
-  if (newPassword.length < 6) {
-    return { ok: false, message: "كلمة السر يجب أن تكون 6 أحرف على الأقل." };
+export function resetCustomerPasswordByRequest(
+  requestId: string,
+  newPassword: string
+): CustomerResult {
+  if (!isEffectiveGeneralManager(getCurrentStaff())) {
+    return { ok: false, message: "هذه العملية متاحة للمدير العام فقط." };
+  }
+  const nextPass = String(newPassword ?? "");
+  if (nextPass.length < 6) {
+    return {
+      ok: false,
+      message: "كلمة السر يجب أن تكون 6 أحرف على الأقل.",
+    };
   }
   const request = getCustomerResetRequests().find((r) => r.id === requestId);
   if (!request) return { ok: false, message: "الطلب غير موجود." };
@@ -375,7 +512,9 @@ export function resetCustomerPasswordByRequest(requestId: string, newPassword: s
   if (!target) return { ok: false, message: "الحساب غير موجود." };
   saveCustomers(
     customers.map((c) =>
-      c.id === target.id ? { ...c, passwordHash: hashCustomerPassword(newPassword) } : c
+      c.id === target.id
+        ? { ...c, passwordHash: hashCustomerPassword(nextPass) }
+        : c
     )
   );
   resolveCustomerReset(requestId, "resolved", "تم تغيير كلمة السر");

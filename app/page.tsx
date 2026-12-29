@@ -35,8 +35,14 @@ import {
   getDesignerConfig,
 } from "@/lib/designerConfig";
 import { isSafeImageUrl } from "@/lib/mediaInput";
-import { Customer, attachTicketToCustomer, getCurrentCustomer, getFavoriteIds, toggleFavorite } from "@/lib/customerAuth";
-import { CustomerPanel, ProductReviews } from "@/components/CustomerPanel";
+import {
+  Customer,
+  attachTicketToCustomer,
+  getCurrentCustomer,
+  getFavoriteIds,
+  toggleFavorite,
+} from "@/lib/customerAuth";
+import { CustomerPanel, ProductReviewsSection } from "@/components/CustomerPanel";
 
 const FALLBACK_IMAGE =
   "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=900&q=80";
@@ -72,6 +78,7 @@ interface PublicDesignExt {
   themeSurfaceColor?: string;
   headerStripColor?: string;
   announcementStripColor?: string;
+  announcementTextColor?: string;
   announcementText?: string;
   cartBgColor?: string;
   cartTextColor?: string;
@@ -96,6 +103,7 @@ const FALLBACK_CONTACT = {
 };
 
 const SAFE_FONT_URL = /^(https:\/\/|data:font\/)/i;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function sanitizeFontFamily(name: string): string {
   return name.replace(/[^a-zA-Z0-9\u0600-\u06FF _-]/g, "").trim();
@@ -120,6 +128,20 @@ function buildPublicFontsCss(fonts: CustomFontAsset[] | undefined): string {
 
 function digitsOnly(value: string): string {
   return value.replace(/\D/g, "");
+}
+
+function safeExternalUrl(value: string, fallback: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
 }
 
 function WhatsAppIcon() {
@@ -152,6 +174,47 @@ function TikTokIcon() {
       <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.1Z" />
     </svg>
   );
+}
+
+function CartIcon({ sizePx }: { sizePx: number }) {
+  return (
+    <svg viewBox="0 0 24 24" style={{ width: sizePx, height: sizePx }} className="shrink-0 fill-current" aria-hidden="true">
+      <path d="M7 18a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm10 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM7.16 14h9.7a2 2 0 0 0 1.95-1.56L21 6H6.21l-.94-3H2v2h2.28l3.1 10.35A2 2 0 0 0 9.3 17h8.7" />
+    </svg>
+  );
+}
+
+function AccountIcon({ sizePx }: { sizePx: number }) {
+  return (
+    <svg viewBox="0 0 24 24" style={{ width: sizePx, height: sizePx }} className="shrink-0 fill-current" aria-hidden="true">
+      <path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0 2c-4.42 0-8 2.24-8 5v3h16v-3c0-2.76-3.58-5-8-5Z" />
+    </svg>
+  );
+}
+
+function ButtonIcon({
+  customUrl,
+  sizePx,
+  label,
+  fallback,
+}: {
+  customUrl: string;
+  sizePx: number;
+  label: string;
+  fallback: (size: number) => React.ReactNode;
+}) {
+  if (customUrl && isSafeImageUrl(customUrl)) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={customUrl}
+        alt={label}
+        style={{ width: sizePx, height: sizePx }}
+        className="shrink-0 object-contain"
+      />
+    );
+  }
+  return <>{fallback(sizePx)}</>;
 }
 
 function readDesignExt(): PublicDesignExt {
@@ -233,12 +296,13 @@ export default function StoreAndMaintenancePage() {
       setCustomer(loadedCustomer);
       setFavorites(getFavoriteIds(loadedCustomer?.id ?? null));
 
-      // استرجاع السلة المحفوظة مرة واحدة فقط، مع مطابقتها بالمنتجات الحالية.
       if (!cartHydratedRef.current && typeof window !== "undefined") {
         cartHydratedRef.current = true;
         try {
           const rawCart = window.localStorage.getItem(CART_STORAGE_KEY);
-          const parsedCart = rawCart ? (JSON.parse(rawCart) as { id?: number; qty?: number }[]) : [];
+          const parsedCart = rawCart
+            ? (JSON.parse(rawCart) as { id?: number; qty?: number }[])
+            : [];
           if (Array.isArray(parsedCart) && parsedCart.length > 0) {
             const restored: { product: Product; qty: number }[] = [];
             for (const line of parsedCart) {
@@ -255,7 +319,7 @@ export default function StoreAndMaintenancePage() {
             if (restored.length > 0) setCart(restored);
           }
         } catch {
-          // نتجاهل بيانات سلة تالفة
+          // تجاهل بيانات السلة التالفة
         }
       }
       setSelectedCategory((prev) =>
@@ -279,8 +343,6 @@ export default function StoreAndMaintenancePage() {
       window.removeEventListener("customer-session-updated", loadStore);
     };
   }, []);
-
-  /* ------------------------------ الانترو (لكل تبويب) ------------------------------ */
 
   const activeIntro = useMemo(() => {
     if (designerSaved) {
@@ -312,8 +374,6 @@ export default function StoreAndMaintenancePage() {
     const timer = window.setTimeout(() => dismissIntro(), duration);
     return () => window.clearTimeout(timer);
   }, [showIntro, activeIntro, dismissIntro]);
-
-  /* ------------------------------ السلة ------------------------------ */
 
   useEffect(() => {
     if (!cartHydratedRef.current || typeof window === "undefined") return;
@@ -390,32 +450,35 @@ export default function StoreAndMaintenancePage() {
     0
   );
 
-  /* ------------------------------ القيم المشتقة من التصميم ------------------------------ */
-
   const dt = designer.theme;
   const dx = designer.texts;
 
-  const contact = useMemo(
-    () => ({
+  const contact = useMemo(() => {
+    const rawEmail = (dt.contactEmail || designExt.contactEmail || "").trim();
+    return {
       whatsappNumber:
         digitsOnly(dt.whatsappNumber || designExt.whatsappNumber || "") ||
         FALLBACK_CONTACT.whatsappNumber,
-      email: (dt.contactEmail || designExt.contactEmail || "").trim() || FALLBACK_CONTACT.email,
-      instagram:
-        (dt.instagramUrl || designExt.instagramUrl || "").trim() || FALLBACK_CONTACT.instagram,
-      tiktok: (dt.tiktokUrl || designExt.tiktokUrl || "").trim() || FALLBACK_CONTACT.tiktok,
-    }),
-    [
-      dt.whatsappNumber,
-      dt.contactEmail,
-      dt.instagramUrl,
-      dt.tiktokUrl,
-      designExt.whatsappNumber,
-      designExt.contactEmail,
-      designExt.instagramUrl,
-      designExt.tiktokUrl,
-    ]
-  );
+      email: EMAIL_RE.test(rawEmail) ? rawEmail : FALLBACK_CONTACT.email,
+      instagram: safeExternalUrl(
+        dt.instagramUrl || designExt.instagramUrl || "",
+        FALLBACK_CONTACT.instagram
+      ),
+      tiktok: safeExternalUrl(
+        dt.tiktokUrl || designExt.tiktokUrl || "",
+        FALLBACK_CONTACT.tiktok
+      ),
+    };
+  }, [
+    dt.whatsappNumber,
+    dt.contactEmail,
+    dt.instagramUrl,
+    dt.tiktokUrl,
+    designExt.whatsappNumber,
+    designExt.contactEmail,
+    designExt.instagramUrl,
+    designExt.tiktokUrl,
+  ]);
 
   const handleCheckoutWhatsApp = () => {
     if (cart.length === 0) return;
@@ -474,7 +537,7 @@ export default function StoreAndMaintenancePage() {
     {
       name: "إيميل",
       subtitle: "دعم رسمي",
-      href: `mailto:${contact.email}?subject=صيانة ${ticketRef}`,
+      href: `mailto:${contact.email}?subject=${encodeURIComponent(`صيانة ${ticketRef}`)}`,
       icon: <EmailIcon />,
       boxClass: "bg-sky-500/15 text-sky-400 border-sky-500/30",
       hoverClass: "hover:border-sky-400/60 hover:bg-sky-500/10",
@@ -497,7 +560,6 @@ export default function StoreAndMaintenancePage() {
     },
   ];
 
-  // قيم مشتقة — المصمم له الأولوية إذا حفظ إعداداته، وإلا نرجع لإعدادات لوحة الإدارة القديمة.
   const bgBlur = designerSaved ? dt.bgBlurPx : (designExt.bgBlurPx ?? branding.bgBlurPx);
   const bgContrast = designerSaved ? dt.bgContrast : (designExt.bgContrast ?? branding.bgContrast);
   const rawDimness = Number(designExt.bgDimness);
@@ -544,10 +606,8 @@ export default function StoreAndMaintenancePage() {
     ? DESIGNER_FONT_CSS[dt.fontFamily]
     : BRANDING_FONT_CSS[branding.fontFamily] || FONT_FAMILY_MAP[settings.fontFamily];
 
-  // خلفية/لوجو منفصلان لصفحة الصيانة
   const storeBg = designerSaved && dt.bgImage ? dt.bgImage : settings.bgImage || DEFAULT_BG_IMAGE;
-  const maintenanceBg =
-    designerSaved && dt.ticketsBgImage ? dt.ticketsBgImage : storeBg;
+  const maintenanceBg = designerSaved && dt.ticketsBgImage ? dt.ticketsBgImage : storeBg;
   const activeBg = activeTab === "maintenance" ? maintenanceBg : storeBg;
   const maintenanceLogo = designerSaved && dt.ticketsLogoUrl ? dt.ticketsLogoUrl : logoUrl;
 
@@ -625,7 +685,7 @@ export default function StoreAndMaintenancePage() {
                 borderRadius: `${cardRadius}px`,
                 backgroundColor: surfaceColor,
               }}
-              className="group flex flex-col overflow-hidden border border-white/10 backdrop-blur-sm transition-all duration-300 hover:border-white/25"
+              className="group relative flex flex-col overflow-hidden border border-white/10 backdrop-blur-sm transition-all duration-300 hover:border-white/25"
             >
               <button
                 type="button"
@@ -877,9 +937,19 @@ export default function StoreAndMaintenancePage() {
           <div className="flex items-center gap-2">
             <button
               onClick={() => setIsAccountOpen(true)}
+              aria-label={dx.accountButtonLabel}
+              title={dx.accountButtonLabel}
               className="flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 py-2 text-sm font-bold text-white transition hover:border-white/40 hover:bg-white/[0.1]"
             >
-              <span>{dx.accountButtonLabel}</span>
+              {dt.accountIconMode !== "text" && (
+                <ButtonIcon
+                  customUrl={dt.accountIconUrl}
+                  sizePx={dt.accountIconSizePx}
+                  label={dx.accountButtonLabel}
+                  fallback={(size) => <AccountIcon sizePx={size} />}
+                />
+              )}
+              {dt.accountIconMode !== "icon" && <span>{dx.accountButtonLabel}</span>}
               {customer ? (
                 <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-[10px] font-black text-black">
                   {customer.name.trim().charAt(0) || "•"}
@@ -890,13 +960,23 @@ export default function StoreAndMaintenancePage() {
             {activeTab === "store" && (
               <button
                 onClick={() => setIsCartOpen(true)}
+                aria-label={dx.cartButtonLabel}
+                title={dx.cartButtonLabel}
                 style={{
                   backgroundColor: cartBg || undefined,
                   color: cartText || undefined,
                 }}
                 className="flex items-center gap-2.5 rounded-full border border-white/15 bg-white/[0.05] px-5 py-2 text-sm font-bold text-white transition hover:border-white/40 hover:bg-white/[0.1]"
               >
-                <span>{dx.cartButtonLabel}</span>
+                {dt.cartIconMode !== "text" && (
+                  <ButtonIcon
+                    customUrl={dt.cartIconUrl}
+                    sizePx={dt.cartIconSizePx}
+                    label={dx.cartButtonLabel}
+                    fallback={(size) => <CartIcon sizePx={size} />}
+                  />
+                )}
+                {dt.cartIconMode !== "icon" && <span>{dx.cartButtonLabel}</span>}
                 <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-white px-2 text-xs font-black text-zinc-950">
                   {cartCount}
                 </span>
@@ -1085,7 +1165,7 @@ export default function StoreAndMaintenancePage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-white/15 bg-[#12141a]"
+            className="max-h-[92vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-white/15 bg-[#12141a] p-4"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -1094,9 +1174,9 @@ export default function StoreAndMaintenancePage() {
               onError={(e) => {
                 e.currentTarget.src = FALLBACK_IMAGE;
               }}
-              className="max-h-[55vh] w-full bg-black object-contain"
+              className="max-h-[55vh] w-full rounded-xl bg-black object-contain"
             />
-            <div className="flex items-center justify-between gap-4 border-t border-white/10 p-5">
+            <div className="flex items-center justify-between gap-4 border-t border-white/10 pt-4">
               <div>
                 <h3 className="text-lg font-bold text-white">{previewProduct.name}</h3>
                 <p className="text-base font-semibold text-zinc-300">
@@ -1126,7 +1206,15 @@ export default function StoreAndMaintenancePage() {
                 </button>
               </div>
             </div>
-            <ProductReviews product={previewProduct} texts={dx} customer={customer} />
+            <ProductReviewsSection
+              productId={previewProduct.id}
+              texts={dx}
+              customer={customer}
+              onRequireLogin={() => {
+                setPreviewProduct(null);
+                setIsAccountOpen(true);
+              }}
+            />
           </div>
         </div>
       )}
@@ -1235,7 +1323,10 @@ export default function StoreAndMaintenancePage() {
           texts={dx}
           products={products}
           onClose={() => setIsAccountOpen(false)}
-          onCustomerChange={(next) => setCustomer(next)}
+          onCustomerChange={(next) => {
+            setCustomer(next);
+            setFavorites(getFavoriteIds(next?.id ?? null));
+          }}
           onSelectProduct={(p) => setPreviewProduct(p)}
         />
       )}

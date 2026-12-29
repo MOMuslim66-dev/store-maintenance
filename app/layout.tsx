@@ -12,7 +12,8 @@ import {
   Geist_Mono,
 } from "next/font/google";
 import "./globals.css";
-import OwnerCreditBar from "@/components/OwnerCreditBar";
+import OwnerCreditBar from "@/components/owner/OwnerCreditBar";
+import { DesignProvider } from "@/lib/DesignContext";
 
 const cairo = Cairo({
   variable: "--font-cairo",
@@ -80,15 +81,27 @@ export const metadata: Metadata = {
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
+  const fontVariables = [
+    cairo.variable,
+    tajawal.variable,
+    almarai.variable,
+    ibmPlexArabic.variable,
+    amiri.variable,
+    changa.variable,
+    poppins.variable,
+    inter.variable,
+    geistSans.variable,
+    geistMono.variable,
+  ].join(" ");
+
   return (
-    <html
-      lang="ar"
-      dir="rtl"
-      className={`${cairo.variable} ${tajawal.variable} ${almarai.variable} ${ibmPlexArabic.variable} ${amiri.variable} ${changa.variable} ${poppins.variable} ${inter.variable} ${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
+    <html lang="ar" dir="rtl" className={`${fontVariables} h-full antialiased`}>
       <body className="min-h-full flex flex-col bg-[#0b0c10] text-zinc-100">
-        {children}
-        <OwnerCreditBar />
+        <DesignProvider>
+          <OwnerCreditBar slot="top" />
+          {children}
+          <OwnerCreditBar slot="bottom" />
+        </DesignProvider>
       </body>
     </html>
   );

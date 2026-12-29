@@ -1,9 +1,7 @@
 import DesignerStudio from "@/components/DesignerStudio";
 
-export const metadata = {
-  title: "لوحة المصمم — BEBO MASR",
-};
-
+// لوحة المصمم لها صفحة مباشرة /designer، وبتحقق من الصلاحية داخل DesignerStudio
+// (canAccessDesignStudio) بشكل مستقل عن لوحة الإدارة /admin.
 export default function DesignerPage() {
   return <DesignerStudio />;
 }

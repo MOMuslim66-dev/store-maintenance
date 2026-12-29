@@ -12,9 +12,10 @@ import {
   isOwnerLoggedIn,
   loginOwner,
   logoutOwner,
-} from "@/lib/ownerAccess";
+} from "@/lib/owner/ownerAccess";
 import {
   DEFAULT_OWNER_BAR,
+  FONT_VAR_MAP,
   OwnerBarAlign,
   OwnerBarAnimation,
   OwnerBarFont,
@@ -22,12 +23,13 @@ import {
   OwnerBarSettings,
   getOwnerBarSettings,
   saveOwnerBarSettings,
-} from "@/lib/ownerBar";
+} from "@/lib/owner/ownerBar";
 import {
-  OwnerDesignSettings,
-  getOwnerDesignSettings,
-  saveOwnerDesignSettings,
-} from "@/lib/ownerDesign";
+  OwnerAdminTheme,
+  DEFAULT_OWNER_ADMIN_THEME,
+  getOwnerAdminTheme,
+  saveOwnerAdminTheme,
+} from "@/lib/owner/ownerAdminTheme";
 
 const FIELD = "mt-1 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white";
 const CARD = "space-y-4 rounded-2xl border border-white/10 bg-[#12141a] p-6";
@@ -42,7 +44,7 @@ export default function OwnerPage() {
   const [sessionMinutes, setSessionMinutes] = useState(0);
 
   const [bar, setBar] = useState<OwnerBarSettings>(DEFAULT_OWNER_BAR);
-  const [design, setDesign] = useState<OwnerDesignSettings>(getOwnerDesignSettings());
+  const [adminTheme, setAdminTheme] = useState<OwnerAdminTheme>(DEFAULT_OWNER_ADMIN_THEME);
   const [savedMsg, setSavedMsg] = useState("");
 
   useEffect(() => {
@@ -51,7 +53,7 @@ export default function OwnerPage() {
       setLoggedIn(isOwnerLoggedIn());
       setAuthChecked(true);
       setBar(getOwnerBarSettings());
-      setDesign(getOwnerDesignSettings());
+      setAdminTheme(getOwnerAdminTheme());
       setLockSeconds(Math.ceil(getOwnerLockRemaining() / 1000));
       setSessionMinutes(Math.ceil(getOwnerSessionRemaining() / 60000));
     }, 0);
@@ -100,10 +102,10 @@ export default function OwnerPage() {
     flash();
   };
 
-  const updateDesign = (patch: Partial<OwnerDesignSettings>) => {
-    const next = { ...design, ...patch };
-    setDesign(next);
-    saveOwnerDesignSettings(patch);
+  const updateAdminTheme = (patch: Partial<OwnerAdminTheme>) => {
+    const next = { ...adminTheme, ...patch };
+    setAdminTheme(next);
+    saveOwnerAdminTheme(patch);
     flash();
   };
 
@@ -116,7 +118,7 @@ export default function OwnerPage() {
           <div className="mb-6 text-center">
             <p className="text-xs font-bold tracking-[0.22em] text-zinc-400 uppercase">OWNER CONSOLE</p>
             <h1 className="mt-2 text-2xl font-black text-white">دخول صاحب المشروع</h1>
-            <p className="mt-2 text-xs text-zinc-500">هذه الصفحة منفصلة تمامًا عن لوحة الإدارة.</p>
+            <p className="mt-2 text-xs text-zinc-500">تتحكم في شكل لوحة الإدارة وشريط الحقوق فقط — لا تلمس المتجر ولا الصيانة.</p>
           </div>
           <form onSubmit={handleLogin} className="space-y-4">
             <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="اسم المستخدم" className={FIELD} />
@@ -161,13 +163,25 @@ NEXT_PUBLIC_OWNER_PASSWORD=your_strong_password`}
         </div>
 
         <section className={CARD}>
-          <h2 className="text-lg font-extrabold text-white">شريط الحقوق (ظاهر في كل صفحات المشروع)</h2>
+          <h2 className="text-lg font-extrabold text-white">شريط الحقوق والتنبيه (ظاهر في كل صفحات المشروع)</h2>
+          <p className="text-xs text-zinc-500">
+            اكتب حقوق المشروع أو رقمك مباشرة في النص، أو اربط النص برقم واتساب / اتصال من الحقل التالي.
+          </p>
           <label className="flex items-center gap-2 text-xs text-zinc-400">
             <input type="checkbox" checked={bar.enabled} onChange={(e) => updateBar({ enabled: e.target.checked })} />
             إظهار الشريط
           </label>
           <label className="block text-xs text-zinc-400">النص
             <textarea value={bar.text} onChange={(e) => updateBar({ text: e.target.value })} className={FIELD} rows={2} />
+          </label>
+          <label className="block text-xs text-zinc-400">رابط اختياري للنص (واتساب / tel: / رابط الحقوق)
+            <input
+              dir="ltr"
+              value={bar.linkUrl}
+              onChange={(e) => updateBar({ linkUrl: e.target.value })}
+              placeholder="https://wa.me/2010... أو tel:2010..."
+              className={FIELD}
+            />
           </label>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <label className="text-xs text-zinc-400">المكان
@@ -203,8 +217,15 @@ NEXT_PUBLIC_OWNER_PASSWORD=your_strong_password`}
               <input type="number" min={10} max={40} value={bar.fontSizePx} onChange={(e) => updateBar({ fontSizePx: Number(e.target.value) || 13 })} className={FIELD} />
             </label>
             {bar.animation !== "static" && (
-              <label className="text-xs text-zinc-400">سرعة الحركة (ثواني)
-                <input type="number" min={2} max={60} value={bar.speedSec} onChange={(e) => updateBar({ speedSec: Number(e.target.value) || 14 })} className={FIELD} />
+              <label className="text-xs text-zinc-400">مدة الحركة: {bar.speedSec} ثانية (أقل = أسرع)
+                <input
+                  type="range"
+                  min={3}
+                  max={60}
+                  value={bar.speedSec}
+                  onChange={(e) => updateBar({ speedSec: Number(e.target.value) || 14 })}
+                  className="mt-2 w-full accent-emerald-400"
+                />
               </label>
             )}
             <label className="text-xs text-zinc-400">لون النص
@@ -214,39 +235,58 @@ NEXT_PUBLIC_OWNER_PASSWORD=your_strong_password`}
               <input type="color" value={bar.bgColor} onChange={(e) => updateBar({ bgColor: e.target.value })} className={`${FIELD} h-11 p-1`} />
             </label>
           </div>
+          {bar.enabled && bar.text?.trim() && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] text-zinc-500">معاينة مباشرة للشريط:</p>
+              <div
+                style={{
+                  backgroundColor: bar.bgColor,
+                  color: bar.textColor,
+                  fontFamily: FONT_VAR_MAP[bar.fontFamily],
+                  fontSize: `${bar.fontSizePx}px`,
+                  textAlign: bar.animation === "marquee" ? "center" : bar.align,
+                  animation:
+                    bar.animation === "marquee"
+                      ? `owner-marquee ${bar.speedSec}s linear infinite`
+                      : bar.animation === "fade"
+                        ? `owner-fade ${Math.max(1.5, bar.speedSec / 4)}s ease-in-out infinite`
+                        : undefined,
+                }}
+                className={`overflow-hidden rounded-xl border border-white/15 px-4 py-2 font-bold ${
+                  bar.animation === "marquee" ? "whitespace-nowrap" : ""
+                }`}
+              >
+                {bar.text}
+              </div>
+            </div>
+          )}
         </section>
 
         <section className={CARD}>
-          <h2 className="text-lg font-extrabold text-white">شكل الموقع ولوحة الأدمن</h2>
-          <p className="text-xs text-zinc-500">نفس الإعدادات اللي يعدّلها المدير العام من قسم الإعدادات، وبتتطبّق فورًا للجميع.</p>
+          <h2 className="text-lg font-extrabold text-white">شكل لوحة الإدارة (لا يؤثر على المتجر إطلاقًا)</h2>
+          <p className="text-xs text-zinc-500">
+            هذا تحكّم مستقل في خلفية لوحة /admin فقط. شكل المتجر نفسه (اللوجو، الألوان، الخلفية) بقى من اختصاص
+            المصمم من لوحته الخاصة، ومتفرّق خزّن تمامًا عن الإعدادات دي.
+          </p>
+          <label className="flex items-center gap-2 text-xs text-zinc-400">
+            <input type="checkbox" checked={adminTheme.enabled} onChange={(e) => updateAdminTheme({ enabled: e.target.checked })} />
+            تفعيل شكل مخصص للوحة الإدارة
+          </label>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="text-xs text-zinc-400">رابط اللوجو
-              <input value={design.logoUrl} onChange={(e) => updateDesign({ logoUrl: e.target.value })} placeholder="https://..." className={FIELD} />
+            <label className="text-xs text-zinc-400">لون خلفية اللوحة
+              <input type="color" value={adminTheme.bgColor} onChange={(e) => updateAdminTheme({ bgColor: e.target.value })} className={`${FIELD} h-11 p-1`} />
             </label>
-            <label className="flex items-center gap-2 pt-6 text-xs text-zinc-400">
-              <input type="checkbox" checked={design.useLogoInsteadOfName} onChange={(e) => updateDesign({ useLogoInsteadOfName: e.target.checked })} />
-              استخدم اللوجو بدل اسم الموقع
+            <label className="text-xs text-zinc-400">لون أسطح العناصر (الكروت)
+              <input type="color" value={adminTheme.surfaceColor} onChange={(e) => updateAdminTheme({ surfaceColor: e.target.value })} className={`${FIELD} h-11 p-1`} />
             </label>
-            <label className="text-xs text-zinc-400">لون اسم الموقع
-              <input type="color" value={design.siteNameColor} onChange={(e) => updateDesign({ siteNameColor: e.target.value })} className={`${FIELD} h-11 p-1`} />
+            <label className="text-xs text-zinc-400">لون التمييز (الأزرار المهمة)
+              <input type="color" value={adminTheme.accentColor} onChange={(e) => updateAdminTheme({ accentColor: e.target.value })} className={`${FIELD} h-11 p-1`} />
             </label>
-            <label className="text-xs text-zinc-400">حجم اسم الموقع
-              <input type="number" min={12} max={48} value={design.siteNameSizePx} onChange={(e) => updateDesign({ siteNameSizePx: Number(e.target.value) || 22 })} className={FIELD} />
+            <label className="text-xs text-zinc-400">لون شريط العنوان العلوي
+              <input type="color" value={adminTheme.headerBgColor} onChange={(e) => updateAdminTheme({ headerBgColor: e.target.value })} className={`${FIELD} h-11 p-1`} />
             </label>
-            <label className="text-xs text-zinc-400">اللون الأساسي للثيم
-              <input type="color" value={design.themePrimaryColor} onChange={(e) => updateDesign({ themePrimaryColor: e.target.value })} className={`${FIELD} h-11 p-1`} />
-            </label>
-            <label className="text-xs text-zinc-400">لون الخلفية
-              <input type="color" value={design.themeSurfaceColor} onChange={(e) => updateDesign({ themeSurfaceColor: e.target.value })} className={`${FIELD} h-11 p-1`} />
-            </label>
-            <label className="text-xs text-zinc-400">تباين الخلفية
-              <input type="number" min={0} max={100} value={design.bgContrast} onChange={(e) => updateDesign({ bgContrast: Number(e.target.value) || 0 })} className={FIELD} />
-            </label>
-            <label className="text-xs text-zinc-400">قتامة الخلفية
-              <input type="number" min={0} max={100} value={design.bgDimness} onChange={(e) => updateDesign({ bgDimness: Number(e.target.value) || 0 })} className={FIELD} />
-            </label>
-            <label className="text-xs text-zinc-400">ضبابية الخلفية (px)
-              <input type="number" min={0} max={30} value={design.bgBlurPx} onChange={(e) => updateDesign({ bgBlurPx: Number(e.target.value) || 0 })} className={FIELD} />
+            <label className="text-xs text-zinc-400">صورة خلفية (رابط اختياري)
+              <input value={adminTheme.bgImage} onChange={(e) => updateAdminTheme({ bgImage: e.target.value })} placeholder="https://..." className={FIELD} />
             </label>
           </div>
         </section>
