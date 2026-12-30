@@ -14,7 +14,6 @@ export type ExtendedRoleKey =
   | "warehouse_keeper"
   | "sales"
   | "website_coordinator"
-  | "designer"
   | "custom";
 
 export type BrandingFontKey =
@@ -184,8 +183,7 @@ export const EXTENDED_ROLE_LABELS: Record<ExtendedRoleKey, string> = {
   maintenance_supervisor: "مشرف الصيانة",
   warehouse_keeper: "أمين المخزن",
   sales: "السيلز والعمولات",
-  website_coordinator: "منسق الموقع والمحتوى",
-  designer: "المصمم",
+  website_coordinator: "المصمم / منسق الموقع والمحتوى",
   custom: "صلاحيات مخصصة",
 };
 
@@ -207,7 +205,7 @@ const DEFAULT_ROLE_BY_CODE: Record<string, ExtendedRoleKey> = {
   "EMP-007": "maintenance_supervisor",
   "EMP-008": "maintenance_supervisor",
   "EMP-009": "sales",
-  "EMP-010": "designer",
+  "EMP-010": "website_coordinator",
 };
 
 const SAFE_IMAGE_DATA_RE =
@@ -275,9 +273,10 @@ export function normalizeRoleKey(roleKey?: string): ExtendedRoleKey {
     return "maintenance_supervisor";
   }
   if (roleKey === "storekeeper" || roleKey === "warehouse_keeper") return "warehouse_keeper";
-  if (roleKey === "store_admin" || roleKey === "website_coordinator") return "website_coordinator";
+  if (roleKey === "store_admin" || roleKey === "website_coordinator" || roleKey === "designer") {
+    return "website_coordinator";
+  }
   if (roleKey === "sales" || roleKey === "reception" || roleKey === "cashier") return "sales";
-  if (roleKey === "designer") return "designer";
   if (roleKey === "custom") return "custom";
   return "sales";
 }

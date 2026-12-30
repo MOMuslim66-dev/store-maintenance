@@ -19,13 +19,38 @@ export interface IntroConfig {
   showOncePerSession: boolean;
 }
 
+export type AnnouncementPosition = "top" | "bottom";
+export type AnnouncementAnimation = "marquee" | "static" | "pulse" | "blink";
+export type AnnouncementFontFamily =
+  | "inherit"
+  | "cairo"
+  | "tajawal"
+  | "almarai"
+  | "ibm"
+  | "amiri"
+  | "changa"
+  | "poppins"
+  | "inter";
+
 export interface AnnouncementConfig {
   enabled: boolean;
   text: string;
   speedSeconds: number;
   bgColor: string;
   textColor: string;
+  /** للتوافق القديم: true تعني تأثير الألوان المتحركة (نفس وضع blink). */
   blinkColors: boolean;
+  /** مكان ظهور شريط التنبيهات: أعلى الصفحة أو ثابت أسفل الشاشة. */
+  position: AnnouncementPosition;
+  /** حركة الشريط: متحرك / ثابت / نبض / متحرك بألوان متغيرة. */
+  animation: AnnouncementAnimation;
+  /** خط نص الشريط ("inherit" = نفس خط الموقع). */
+  fontFamily: AnnouncementFontFamily;
+  fontSizePx: number;
+  fontWeight: number;
+  letterSpacingPx: number;
+  /** توهج/ظل خفيف حول النص لتحسين الظهور. */
+  textShadow: boolean;
 }
 
 export interface Product {
@@ -38,7 +63,12 @@ export interface Product {
   quantity?: number;
   minStock?: number;
   category: string;
+  /** الصورة الرئيسية (أول صورة في images). */
   image: string;
+  /** معرض صور المنتج (متعددة) — يختار المصمم عددها وترتيبها. */
+  images?: string[];
+  /** فيديو قصير للمنتج (mp4/webm data URL أو رابط مباشر). */
+  videoUrl?: string;
   branchId?: string;
 }
 
@@ -131,8 +161,34 @@ export const DEFAULT_ANNOUNCEMENT_CONFIG: AnnouncementConfig = {
   speedSeconds: 18,
   bgColor: "#18181b",
   textColor: "#ffffff",
-  blinkColors: true,
+  blinkColors: false,
+  position: "top",
+  animation: "marquee",
+  fontFamily: "inherit",
+  fontSizePx: 13,
+  fontWeight: 700,
+  letterSpacingPx: 0,
+  textShadow: false,
 };
+
+const ANNOUNCEMENT_POSITIONS: readonly AnnouncementPosition[] = ["top", "bottom"];
+const ANNOUNCEMENT_ANIMATIONS: readonly AnnouncementAnimation[] = [
+  "marquee",
+  "static",
+  "pulse",
+  "blink",
+];
+const ANNOUNCEMENT_FONT_FAMILIES: readonly AnnouncementFontFamily[] = [
+  "inherit",
+  "cairo",
+  "tajawal",
+  "almarai",
+  "ibm",
+  "amiri",
+  "changa",
+  "poppins",
+  "inter",
+];
 
 const HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const SAFE_DATA_RE =
@@ -179,6 +235,8 @@ function sanitizeColor(value: unknown, fallback: string): string {
   return HEX_RE.test(trimmed) ? trimmed.toLowerCase() : fallback;
 }
 
+const MAX_STORED_MEDIA_DATA_CHARS = 4_200_000;
+
 function sanitizeMediaUrl(value: unknown, fallback: string): string {
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim();
@@ -186,7 +244,9 @@ function sanitizeMediaUrl(value: unknown, fallback: string): string {
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
     return trimmed.slice(0, 500);
   }
-  if (SAFE_DATA_RE.test(trimmed)) return trimmed.slice(0, 1_000_000);
+  if (SAFE_DATA_RE.test(trimmed)) {
+    return trimmed.length <= MAX_STORED_MEDIA_DATA_CHARS ? trimmed : fallback;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === "https:" || parsed.protocol === "http:") {
@@ -234,6 +294,39 @@ function normalizeProduct(raw: unknown, fallbackId: number): Product | null {
     minStock: Math.max(0, Math.floor(clampNumber(input.minStock, 0, 100_000, 3))),
     category: sanitizeText(input.category, "إكسسوارات", 80),
     image: sanitizeMediaUrl(input.image, DEFAULT_BG_IMAGE),
+    images: (() => {
+      const list = Array.isArray(input.images) ? input.images : [];
+      const cleaned = list
+        .map((u) => sanitizeMediaUrl(u, ""))
+        .filter((u) => Boolean(u))
+        .slice(0, 10);
+      const main = sanitizeMediaUrl(input.image, DEFAULT_BG_IMAGE);
+      if (cleaned.length === 0) return main ? [main] : [];
+      // الصورة الرئيسية تبقى دائمًا أول عنصر في المعرض
+      if (main && cleaned[0] !== main) {
+        return [main, ...cleaned.filter((u) => u !== main)].slice(0, 10);
+      }
+      return cleaned;
+    })(),
+    videoUrl: (() => {
+      const v = (input as { videoUrl?: unknown }).videoUrl;
+      if (typeof v !== "string") return undefined;
+      const trimmed = v.trim();
+      if (!trimmed) return undefined;
+      // روابط يوتيوب/فيميو أو روابط مباشرة أو data:video
+      if (/^data:video\/(mp4|webm);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
+        return trimmed.length <= MAX_STORED_MEDIA_DATA_CHARS ? trimmed : undefined;
+      }
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+          return parsed.toString().slice(0, 500);
+        }
+      } catch {
+        return undefined;
+      }
+      return undefined;
+    })(),
     branchId: sanitizeText(input.branchId, "ALL", 40),
   };
 }
@@ -371,39 +464,65 @@ export function saveIntroConfig(next: IntroConfig): void {
   dispatchStoreUpdated();
 }
 
+function normalizeAnnouncementWeight(value: unknown, fallback: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(900, Math.max(400, Math.round(n / 100) * 100));
+}
+
+function sanitizeAnnouncementConfig(
+  parsed: Partial<AnnouncementConfig> | null | undefined,
+  fallback: AnnouncementConfig
+): AnnouncementConfig {
+  const p: Partial<AnnouncementConfig> =
+    parsed && typeof parsed === "object" ? parsed : {};
+  const hasAnimation = ANNOUNCEMENT_ANIMATIONS.includes(
+    p.animation as AnnouncementAnimation
+  );
+  const animation: AnnouncementAnimation = hasAnimation
+    ? (p.animation as AnnouncementAnimation)
+    : typeof p.animation === "undefined" && typeof p.blinkColors === "boolean"
+      ? p.blinkColors
+        ? "blink"
+        : "marquee"
+      : fallback.animation;
+  return {
+    enabled:
+      typeof p.enabled === "boolean" ? p.enabled : fallback.enabled,
+    text: sanitizeText(p.text, "", 240),
+    speedSeconds: Math.round(
+      clampNumber(p.speedSeconds, 4, 120, fallback.speedSeconds)
+    ),
+    bgColor: sanitizeColor(p.bgColor, fallback.bgColor),
+    textColor: sanitizeColor(p.textColor, fallback.textColor),
+    blinkColors: animation === "blink",
+    position: ANNOUNCEMENT_POSITIONS.includes(p.position as AnnouncementPosition)
+      ? (p.position as AnnouncementPosition)
+      : fallback.position,
+    animation,
+    fontFamily: ANNOUNCEMENT_FONT_FAMILIES.includes(
+      p.fontFamily as AnnouncementFontFamily
+    )
+      ? (p.fontFamily as AnnouncementFontFamily)
+      : fallback.fontFamily,
+    fontSizePx: Math.round(clampNumber(p.fontSizePx, 10, 40, fallback.fontSizePx)),
+    fontWeight: normalizeAnnouncementWeight(p.fontWeight, fallback.fontWeight),
+    letterSpacingPx:
+      Math.round(
+        clampNumber(p.letterSpacingPx, 0, 8, fallback.letterSpacingPx) * 10
+      ) / 10,
+    textShadow:
+      typeof p.textShadow === "boolean" ? p.textShadow : fallback.textShadow,
+  };
+}
+
 export function getAnnouncementConfig(): AnnouncementConfig {
   if (!canUseStorage()) return { ...DEFAULT_ANNOUNCEMENT_CONFIG };
   try {
     const raw = window.localStorage.getItem(ANNOUNCEMENT_KEY);
     if (!raw) return { ...DEFAULT_ANNOUNCEMENT_CONFIG };
-    const parsed = JSON.parse(raw) as Partial<AnnouncementConfig>;
-    return {
-      enabled:
-        typeof parsed.enabled === "boolean"
-          ? parsed.enabled
-          : DEFAULT_ANNOUNCEMENT_CONFIG.enabled,
-      text: sanitizeText(parsed.text, "", 240),
-      speedSeconds: Math.round(
-        clampNumber(
-          parsed.speedSeconds,
-          4,
-          120,
-          DEFAULT_ANNOUNCEMENT_CONFIG.speedSeconds
-        )
-      ),
-      bgColor: sanitizeColor(
-        parsed.bgColor,
-        DEFAULT_ANNOUNCEMENT_CONFIG.bgColor
-      ),
-      textColor: sanitizeColor(
-        parsed.textColor,
-        DEFAULT_ANNOUNCEMENT_CONFIG.textColor
-      ),
-      blinkColors:
-        typeof parsed.blinkColors === "boolean"
-          ? parsed.blinkColors
-          : DEFAULT_ANNOUNCEMENT_CONFIG.blinkColors,
-    };
+    const parsed = JSON.parse(raw) as Partial<AnnouncementConfig> | null;
+    return sanitizeAnnouncementConfig(parsed, DEFAULT_ANNOUNCEMENT_CONFIG);
   } catch {
     return { ...DEFAULT_ANNOUNCEMENT_CONFIG };
   }
@@ -412,20 +531,7 @@ export function getAnnouncementConfig(): AnnouncementConfig {
 export function saveAnnouncementConfig(next: AnnouncementConfig): void {
   if (!canUseStorage()) return;
   const current = getAnnouncementConfig();
-  const normalized: AnnouncementConfig = {
-    enabled:
-      typeof next?.enabled === "boolean" ? next.enabled : current.enabled,
-    text: sanitizeText(next?.text, "", 240),
-    speedSeconds: Math.round(
-      clampNumber(next?.speedSeconds, 4, 120, current.speedSeconds)
-    ),
-    bgColor: sanitizeColor(next?.bgColor, current.bgColor),
-    textColor: sanitizeColor(next?.textColor, current.textColor),
-    blinkColors:
-      typeof next?.blinkColors === "boolean"
-        ? next.blinkColors
-        : current.blinkColors,
-  };
+  const normalized = sanitizeAnnouncementConfig(next, current);
   safeSetItem(ANNOUNCEMENT_KEY, JSON.stringify(normalized));
   dispatchStoreUpdated();
 }

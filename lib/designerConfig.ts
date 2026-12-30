@@ -4,6 +4,11 @@
 
 export type DesignerImageFit = "cover" | "contain" | "fill";
 export type DesignerCategoriesPosition = "top" | "middle" | "bottom";
+export type DesignerCategoriesDisplay = "bar" | "sidebar";
+export type DesignerContactChannel = "whatsapp" | "email" | "instagram" | "tiktok";
+export type DesignerContactColumns = 1 | 2 | 4;
+export type DesignerStoreSectionId = "hero" | "categories" | "filters" | "products";
+export type DesignerMaintenanceSectionId = "hero" | "ticket" | "contact";
 export type DesignerTextAlign = "right" | "center" | "left";
 export type DesignerFontKey =
   | "cairo"
@@ -119,6 +124,13 @@ export interface DesignerTheme {
   trackingAccentColor: string;
   trackingBgColor: string;
 
+  // ألوان النصوص والأزرار (تغطي كل عناصر المتجر وصفحة الصيانة)
+  textColor: string;
+  mutedTextColor: string;
+  accentColor: string;
+  buttonBgColor: string;
+  buttonTextColor: string;
+
   // أيقونات أزرار السلة والحساب في الهيدر
   cartIconMode: DesignerButtonIconMode;
   cartIconUrl: string;
@@ -136,6 +148,13 @@ export interface DesignerTheme {
 
   // التخطيط
   categoriesPosition: DesignerCategoriesPosition;
+  // شكل قائمة الأقسام: شريط أفقي (bar) أو قائمة جانبية (sidebar)
+  categoriesDisplay: DesignerCategoriesDisplay;
+  // ترتيب أقسام الصفحة وإظهارها/إخفاؤها (تحكم كامل في أماكن عناصر الواجهة)
+  storeSectionOrder: DesignerStoreSectionId[];
+  hiddenStoreSections: DesignerStoreSectionId[];
+  maintenanceSectionOrder: DesignerMaintenanceSectionId[];
+  hiddenMaintenanceSections: DesignerMaintenanceSectionId[];
   cardRadiusPx: number;
   productImageHeightPx: number;
   imageFit: DesignerImageFit;
@@ -153,6 +172,13 @@ export interface DesignerTheme {
   contactEmail: string;
   instagramUrl: string;
   tiktokUrl: string;
+
+  // أيقونات التواصل على صفحة متابعة الصيانة وتقسيمها
+  contactChannels: DesignerContactChannel[];
+  contactHiddenChannels: DesignerContactChannel[];
+  contactColumns: DesignerContactColumns;
+  contactIconSizePx: number;
+  contactIcons: Record<DesignerContactChannel, string>;
 }
 
 export interface DesignerIntro {
@@ -253,6 +279,26 @@ export const DEFAULT_DESIGNER_TEXTS: DesignerTexts = {
   accountWelcomePrefix: "أهلًا",
 };
 
+export const DEFAULT_STORE_SECTIONS: DesignerStoreSectionId[] = [
+  "hero",
+  "categories",
+  "filters",
+  "products",
+];
+
+export const DEFAULT_MAINTENANCE_SECTIONS: DesignerMaintenanceSectionId[] = [
+  "hero",
+  "ticket",
+  "contact",
+];
+
+export const ALL_CONTACT_CHANNELS: DesignerContactChannel[] = [
+  "whatsapp",
+  "email",
+  "instagram",
+  "tiktok",
+];
+
 export const DEFAULT_DESIGNER_THEME: DesignerTheme = {
   logoUrl: "",
   logoSizePx: 36,
@@ -271,6 +317,12 @@ export const DEFAULT_DESIGNER_THEME: DesignerTheme = {
   trackingAccentColor: "#34d399",
   trackingBgColor: "#0b0c10",
 
+  textColor: "#f4f4f5",
+  mutedTextColor: "#a1a1aa",
+  accentColor: "#34d399",
+  buttonBgColor: "#ffffff",
+  buttonTextColor: "#09090b",
+
   cartIconMode: "icon",
   cartIconUrl: "",
   cartIconSizePx: 22,
@@ -286,6 +338,11 @@ export const DEFAULT_DESIGNER_THEME: DesignerTheme = {
   bgOpacity: 1,
 
   categoriesPosition: "top",
+  categoriesDisplay: "sidebar",
+  storeSectionOrder: [...DEFAULT_STORE_SECTIONS],
+  hiddenStoreSections: [],
+  maintenanceSectionOrder: [...DEFAULT_MAINTENANCE_SECTIONS],
+  hiddenMaintenanceSections: [],
   cardRadiusPx: 16,
   productImageHeightPx: 208,
   imageFit: "cover",
@@ -301,6 +358,12 @@ export const DEFAULT_DESIGNER_THEME: DesignerTheme = {
   contactEmail: "center@example.com",
   instagramUrl: "https://instagram.com/your_center",
   tiktokUrl: "https://tiktok.com/@your_center",
+
+  contactChannels: [...ALL_CONTACT_CHANNELS],
+  contactHiddenChannels: [],
+  contactColumns: 2,
+  contactIconSizePx: 24,
+  contactIcons: { whatsapp: "", email: "", instagram: "", tiktok: "" },
 };
 
 export const DEFAULT_INTRO_STORE: DesignerIntro = {
@@ -363,6 +426,20 @@ const VALID_ICON_MODES: ReadonlySet<DesignerButtonIconMode> = new Set([
   "icon",
   "both",
 ]);
+const VALID_CATEGORIES_DISPLAY: ReadonlySet<DesignerCategoriesDisplay> = new Set([
+  "bar",
+  "sidebar",
+]);
+const VALID_CONTACT_COLUMNS: ReadonlySet<number> = new Set([1, 2, 4]);
+const VALID_CONTACT_CHANNELS: ReadonlySet<DesignerContactChannel> = new Set([
+  ...ALL_CONTACT_CHANNELS,
+]);
+const VALID_STORE_SECTIONS: ReadonlySet<DesignerStoreSectionId> = new Set([
+  ...DEFAULT_STORE_SECTIONS,
+]);
+const VALID_MAINTENANCE_SECTIONS: ReadonlySet<DesignerMaintenanceSectionId> = new Set([
+  ...DEFAULT_MAINTENANCE_SECTIONS,
+]);
 
 function canUseStorage(): boolean {
   return (
@@ -393,12 +470,17 @@ function sanitizeHexColor(
   return HEX_COLOR_RE.test(trimmed) ? expandHex(trimmed) : fallback;
 }
 
+// أقصى طول لصورة base64 مخزنة في localStorage (بدون قصّ — القص يفسد الصورة).
+const MAX_DATA_URL_CHARS = 1_000_000;
+
 function sanitizeUrl(value: unknown, fallback = ""): string {
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim();
   if (!trimmed) return "";
   if (trimmed.startsWith("/")) return trimmed.slice(0, 500);
-  if (SAFE_MEDIA_DATA_RE.test(trimmed)) return trimmed.slice(0, 1_000_000);
+  if (SAFE_MEDIA_DATA_RE.test(trimmed)) {
+    return trimmed.length <= MAX_DATA_URL_CHARS ? trimmed : fallback;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === "https:" || parsed.protocol === "http:") {
@@ -420,6 +502,59 @@ function sanitizePhone(value: unknown, fallback: string): string {
   if (typeof value !== "string") return fallback;
   const digits = value.replace(/[^\d+]/g, "").slice(0, 20);
   return digits || fallback;
+}
+
+function sanitizeSectionOrder<T extends string>(
+  value: unknown,
+  valid: ReadonlySet<T>,
+  fallback: T[]
+): T[] {
+  if (!Array.isArray(value)) return [...fallback];
+  const out: T[] = [];
+  for (const item of value) {
+    if (typeof item === "string" && valid.has(item as T) && !out.includes(item as T)) {
+      out.push(item as T);
+    }
+  }
+  for (const id of fallback) if (!out.includes(id)) out.push(id);
+  return out;
+}
+
+function sanitizeSectionHidden<T extends string>(
+  value: unknown,
+  valid: ReadonlySet<T>
+): T[] {
+  if (!Array.isArray(value)) return [];
+  const out: T[] = [];
+  for (const item of value) {
+    if (typeof item === "string" && valid.has(item as T) && !out.includes(item as T)) {
+      out.push(item as T);
+    }
+  }
+  return out;
+}
+
+function legacyStoreOrder(raw: Partial<DesignerTheme>): DesignerStoreSectionId[] {
+  if (raw.categoriesPosition === "bottom") {
+    return ["hero", "filters", "products", "categories"];
+  }
+  if (raw.categoriesPosition === "middle") {
+    return ["hero", "categories", "filters", "products"];
+  }
+  return [...DEFAULT_STORE_SECTIONS];
+}
+
+function sanitizeContactIcons(raw: unknown): Record<DesignerContactChannel, string> {
+  const input =
+    raw && typeof raw === "object" ? (raw as Partial<Record<string, unknown>>) : {};
+  const out: Record<DesignerContactChannel, string> = {
+    whatsapp: "",
+    email: "",
+    instagram: "",
+    tiktok: "",
+  };
+  for (const ch of ALL_CONTACT_CHANNELS) out[ch] = sanitizeUrl(input[ch], "");
+  return out;
 }
 
 function cloneDefaultConfig(): DesignerConfig {
@@ -506,6 +641,20 @@ function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
       input.trackingBgColor,
       DEFAULT_DESIGNER_THEME.trackingBgColor
     ),
+    textColor: sanitizeHexColor(input.textColor, DEFAULT_DESIGNER_THEME.textColor),
+    mutedTextColor: sanitizeHexColor(
+      input.mutedTextColor,
+      DEFAULT_DESIGNER_THEME.mutedTextColor
+    ),
+    accentColor: sanitizeHexColor(input.accentColor, DEFAULT_DESIGNER_THEME.accentColor),
+    buttonBgColor: sanitizeHexColor(
+      input.buttonBgColor,
+      DEFAULT_DESIGNER_THEME.buttonBgColor
+    ),
+    buttonTextColor: sanitizeHexColor(
+      input.buttonTextColor,
+      DEFAULT_DESIGNER_THEME.buttonTextColor
+    ),
     cartIconMode: VALID_ICON_MODES.has(input.cartIconMode as DesignerButtonIconMode)
       ? (input.cartIconMode as DesignerButtonIconMode)
       : DEFAULT_DESIGNER_THEME.cartIconMode,
@@ -554,6 +703,31 @@ function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
       )
         ? (input.categoriesPosition as DesignerCategoriesPosition)
         : DEFAULT_DESIGNER_THEME.categoriesPosition,
+    categoriesDisplay: VALID_CATEGORIES_DISPLAY.has(
+      input.categoriesDisplay as DesignerCategoriesDisplay
+    )
+      ? (input.categoriesDisplay as DesignerCategoriesDisplay)
+      : input.categoriesPosition === "middle" || input.categoriesPosition === "bottom"
+        ? "bar"
+        : DEFAULT_DESIGNER_THEME.categoriesDisplay,
+    storeSectionOrder: sanitizeSectionOrder(
+      input.storeSectionOrder,
+      VALID_STORE_SECTIONS,
+      legacyStoreOrder(input)
+    ),
+    hiddenStoreSections: sanitizeSectionHidden(
+      input.hiddenStoreSections,
+      VALID_STORE_SECTIONS
+    ),
+    maintenanceSectionOrder: sanitizeSectionOrder(
+      input.maintenanceSectionOrder,
+      VALID_MAINTENANCE_SECTIONS,
+      DEFAULT_MAINTENANCE_SECTIONS
+    ),
+    hiddenMaintenanceSections: sanitizeSectionHidden(
+      input.hiddenMaintenanceSections,
+      VALID_MAINTENANCE_SECTIONS
+    ),
     cardRadiusPx: clamp(
       Number(input.cardRadiusPx ?? DEFAULT_DESIGNER_THEME.cardRadiusPx),
       0,
@@ -605,6 +779,25 @@ function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
       DEFAULT_DESIGNER_THEME.instagramUrl
     ),
     tiktokUrl: sanitizeUrl(input.tiktokUrl, DEFAULT_DESIGNER_THEME.tiktokUrl),
+
+    contactChannels: sanitizeSectionOrder(
+      input.contactChannels,
+      VALID_CONTACT_CHANNELS,
+      ALL_CONTACT_CHANNELS
+    ),
+    contactHiddenChannels: sanitizeSectionHidden(
+      input.contactHiddenChannels,
+      VALID_CONTACT_CHANNELS
+    ),
+    contactColumns: VALID_CONTACT_COLUMNS.has(Number(input.contactColumns))
+      ? (Number(input.contactColumns) as DesignerContactColumns)
+      : DEFAULT_DESIGNER_THEME.contactColumns,
+    contactIconSizePx: clamp(
+      Number(input.contactIconSizePx ?? DEFAULT_DESIGNER_THEME.contactIconSizePx),
+      16,
+      40
+    ),
+    contactIcons: sanitizeContactIcons(input.contactIcons),
   };
 
   return merged;

@@ -520,3 +520,55 @@ export function resetCustomerPasswordByRequest(
   resolveCustomerReset(requestId, "resolved", "تم تغيير كلمة السر");
   return { ok: true, message: "تم تغيير كلمة السر." };
 }
+
+/* --------------------------------------------------------------------------
+ * أدوات صيانة حسابات العملاء (تُستخدم من لوحة المالك المحلية فقط)
+ * ملاحظة: الحسابات محفوظة في localStorage على متصفح العميل/المالك؛ لا يمكن
+ * قراءتها من جهاز آخر قبل الترحيل إلى API/قاعدة بيانات.
+ * -------------------------------------------------------------------------- */
+
+function clearCustomerSessionIf(customerId?: string): void {
+  if (!canUseStorage()) return;
+  const session = readJson<{ customerId?: string } | null>(SESSION_KEY, null);
+  if (!customerId || !session || session.customerId === customerId) {
+    try {
+      window.localStorage.removeItem(SESSION_KEY);
+      window.dispatchEvent(new Event("customer-session-updated"));
+    } catch {
+      // تجاهل
+    }
+  }
+}
+
+/** تعيين كلمة سر جديدة لحساب عميل مباشرة (بدون طلب استرجاع). */
+export function setCustomerPasswordById(customerId: string, newPassword: string): CustomerResult {
+  const nextPass = String(newPassword ?? "");
+  if (nextPass.length < 6) {
+    return { ok: false, message: "كلمة السر يجب أن تكون 6 أحرف على الأقل." };
+  }
+  const customers = getCustomers();
+  const target = customers.find((c) => c.id === customerId);
+  if (!target) return { ok: false, message: "الحساب غير موجود." };
+  saveCustomers(
+    customers.map((c) =>
+      c.id === customerId ? { ...c, passwordHash: hashCustomerPassword(nextPass) } : c
+    )
+  );
+  return { ok: true, message: "تم تعيين كلمة السر الجديدة.", customer: target };
+}
+
+/** حذف حساب عميل واحد (ومسح جلسته إن كانت مفتوحة). */
+export function deleteCustomerAccount(customerId: string): boolean {
+  const customers = getCustomers();
+  const next = customers.filter((c) => c.id !== customerId);
+  if (next.length === customers.length) return false;
+  saveCustomers(next);
+  clearCustomerSessionIf(customerId);
+  return true;
+}
+
+/** حذف كل حسابات العملاء المحفوظة محليًا. */
+export function clearAllCustomerAccounts(): void {
+  saveCustomers([]);
+  clearCustomerSessionIf();
+}

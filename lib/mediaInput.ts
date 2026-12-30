@@ -51,6 +51,45 @@ function clamp(value: number, min: number, max: number, fallback: number): numbe
   return Math.min(max, Math.max(min, num));
 }
 
+/** فيديو قصير محلي: MP4/WebM بحد أقصى افتراضي 3MB (حدود localStorage). */
+export function readVideoFile(file: File, maxBytes = 3 * 1024 * 1024): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file || typeof file.type !== "string") {
+      reject(new Error("ملف غير صالح."));
+      return;
+    }
+    const mimeType = file.type.toLowerCase();
+    if (mimeType !== "video/mp4" && mimeType !== "video/webm") {
+      reject(new Error("صيغة الفيديو غير مدعومة. يُسمح بـ MP4 أو WebM، أو استخدم رابطًا مباشرًا."));
+      return;
+    }
+    if (file.size <= 0 || file.size > maxBytes) {
+      reject(
+        new Error(
+          `حجم الفيديو كبير (الحد ${(maxBytes / (1024 * 1024)).toFixed(1)} ميجابايت). استخدم رابط فيديو مباشر بدلًا من الرفع.`
+        )
+      );
+      return;
+    }
+    if (typeof FileReader === "undefined") {
+      reject(new Error("بيئة المتصفح غير متاحة لقراءة الفيديو."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("تعذّر قراءة ملف الفيديو."));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      const safe = /^data:video\/(mp4|webm);base64,[a-zA-Z0-9+/=]+$/i;
+      if (!safe.test(dataUrl)) {
+        reject(new Error("صيغة الفيديو غير آمنة."));
+        return;
+      }
+      resolve(dataUrl);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export function readImageFile(
   file: File,
   maxWidth = 1600,

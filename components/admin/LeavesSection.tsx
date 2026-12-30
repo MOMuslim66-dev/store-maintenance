@@ -1,7 +1,8 @@
 "use client";
 
-// صفحة الإجازات (نسخة مبسطة). أي خطأ في شكل أو أزرار الإجازات تلاقيه هنا،
-// وأي خطأ في الحفظ أو الصلاحيات تلاقيه في lib/authStorage.ts
+// صفحة الإجازات (نسخة مبسطة).
+// القاعدة: الموظف يطلب الإجازة ويتابع حالتها فقط، والمدير العام وحده هو اللي
+// يعتمد/يرفض/يرجّع للمراجعة/يحذف. أي تعديل على الصلاحيات في lib/authStorage.ts
 
 import React, { useState } from "react";
 import {
@@ -9,14 +10,10 @@ import {
   LeaveStatus,
   LeaveType,
   StaffUser,
-  canReviewLeaveRequest,
-  cancelLeaveRequest,
   deleteLeaveRequest,
-  quickToggleLeaveAccess,
   returnLeaveToPending,
   reviewLeaveRequest,
   submitLeaveRequest,
-  updateLeaveRequest,
 } from "@/lib/authStorage";
 
 const LEAVE_TYPES: LeaveType[] = ["عارضة", "اعتيادية", "مرضية", "طارئة"];
@@ -30,8 +27,6 @@ const STATUS_META: Record<LeaveStatus, { label: string; className: string }> = {
 const FIELD =
   "mt-1 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2.5 text-sm text-white";
 const CARD = "rounded-2xl border border-white/10 bg-[#12141a]";
-const TIME_PATTERN = /\s*\(وقت:\s*([^)]*)\)/;
-const TIME_PATTERN_ALL = /\s*\(وقت:\s*[^)]*\)/g;
 
 function countDays(from: string, to: string): number {
   const diff = Date.parse(to) - Date.parse(from);
@@ -42,7 +37,7 @@ interface Props {
   currentUser: StaffUser;
   leaves: LeaveRequest[];
   isGM: boolean;
-  canApprove: boolean;
+  canApprove?: boolean;
   onChanged: () => void;
   showToast: (message: string) => void;
 }
@@ -51,7 +46,6 @@ export default function LeavesSection({
   currentUser,
   leaves,
   isGM,
-  canApprove,
   onChanged,
   showToast,
 }: Props) {
@@ -61,7 +55,6 @@ export default function LeavesSection({
   const [time, setTime] = useState("09:00");
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState<LeaveStatus | "all">("all");
   const [search, setSearch] = useState("");
@@ -69,10 +62,8 @@ export default function LeavesSection({
   const myCode = currentUser.employeeCode.toUpperCase();
   const isMine = (lv: LeaveRequest) => lv.employeeCode.toUpperCase() === myCode;
 
-  // المدير العام يشوف الكل، ومدير الفرع يشوف طلباته وطلبات موظفي فرعه، والموظف طلباته فقط
-  const visible = leaves.filter(
-    (lv) => isGM || isMine(lv) || (canApprove && canReviewLeaveRequest(currentUser, lv))
-  );
+  // المدير العام يشوف الكل ويتحكم في الكل، والموظف يشوف طلباته هو فقط.
+  const visible = leaves.filter((lv) => isGM || isMine(lv));
   const query = search.trim().toLowerCase();
   const shown = visible
     .filter(
@@ -91,18 +82,19 @@ export default function LeavesSection({
 
   // زملاء من نفس الفرع إجازتهم (مقبولة أو منتظرة) في نفس الأيام
   const overlapsFor = (lv: LeaveRequest) =>
-    leaves.filter(
-      (o) =>
-        o.id !== lv.id &&
-        o.employeeCode !== lv.employeeCode &&
-        o.branchId === lv.branchId &&
-        o.status !== "rejected" &&
-        o.fromDate <= lv.toDate &&
-        o.toDate >= lv.fromDate
-    );
+    isGM
+      ? leaves.filter(
+          (o) =>
+            o.id !== lv.id &&
+            o.employeeCode !== lv.employeeCode &&
+            o.branchId === lv.branchId &&
+            o.status !== "rejected" &&
+            o.fromDate <= lv.toDate &&
+            o.toDate >= lv.fromDate
+        )
+      : [];
 
   const resetForm = () => {
-    setEditingId(null);
     setFrom("");
     setTo("");
     setReason("");
@@ -120,18 +112,10 @@ export default function LeavesSection({
       setMessage({ ok: false, text: "تاريخ النهاية يجب أن يكون بعد أو مساوياً للبداية." });
       return;
     }
-    const cleanReason = reason.replace(TIME_PATTERN_ALL, "").trim();
     const fullReason = time
-      ? `${cleanReason || "إجازة"} (وقت: ${time})`
-      : cleanReason;
-    const res = editingId
-      ? updateLeaveRequest(editingId, currentUser, {
-          leaveType,
-          fromDate: from,
-          toDate: endDate,
-          reason: fullReason,
-        })
-      : submitLeaveRequest(currentUser, leaveType, from, endDate, fullReason);
+      ? `${reason.trim() || "إجازة"} (وقت: ${time})`
+      : reason.trim();
+    const res = submitLeaveRequest(currentUser, leaveType, from, endDate, fullReason);
     setMessage({ ok: res.ok, text: res.message });
     if (res.ok) {
       resetForm();
@@ -139,17 +123,8 @@ export default function LeavesSection({
     }
   };
 
-  const startEdit = (lv: LeaveRequest) => {
-    setEditingId(lv.id);
-    setMessage(null);
-    setLeaveType(lv.leaveType);
-    setFrom(lv.fromDate);
-    setTo(lv.toDate);
-    setReason(lv.reason.replace(TIME_PATTERN_ALL, ""));
-    setTime(lv.reason.match(TIME_PATTERN)?.[1]?.trim() ?? "");
-  };
-
   const review = (id: string, status: LeaveStatus) => {
+    if (!isGM) return;
     const note = (notes[id] || "").trim();
     reviewLeaveRequest(id, status, currentUser, note);
     setNotes((prev) => {
@@ -161,21 +136,20 @@ export default function LeavesSection({
     showToast(status === "approved" ? "تمت الموافقة على الإجازة." : "تم رفض الإجازة.");
   };
 
-  const toggle = (id: string, open: boolean) => {
-    if (open && !window.confirm("فتح الطلب هيرجعه للمراجعة من جديد. تكمل؟")) return;
-    const res = quickToggleLeaveAccess(id, currentUser, open);
+  const sendBackToReview = (id: string) => {
+    if (!isGM) return;
+    returnLeaveToPending(id, currentUser, notes[id] || "إرجاع للمراجعة");
+    setNotes((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     onChanged();
-    showToast(res.message);
-  };
-
-  const cancel = (id: string) => {
-    if (!window.confirm("إلغاء الطلب نهائياً؟")) return;
-    const res = cancelLeaveRequest(id, currentUser);
-    onChanged();
-    showToast(res.message);
+    showToast("تم إرجاع الطلب للمراجعة.");
   };
 
   const remove = (id: string) => {
+    if (!isGM) return;
     if (!window.confirm("حذف نهائي للطلب؟ لا يمكن استرجاعه.")) return;
     const res = deleteLeaveRequest(id, currentUser);
     onChanged();
@@ -202,6 +176,11 @@ export default function LeavesSection({
           أيام إجازتي المقبولة {year}:{" "}
           <b className="text-white">{myApprovedDays}</b>
         </span>
+        {!isGM && (
+          <span className="text-zinc-500">
+            الاعتماد والرفض والرجوع للمراجعة والحذف من صلاحيات المدير العام فقط.
+          </span>
+        )}
       </div>
 
       {/* نموذج طلب إجازة */}
@@ -210,7 +189,7 @@ export default function LeavesSection({
         className={`${CARD} grid grid-cols-1 gap-3 p-5 text-xs text-zinc-400 sm:grid-cols-2 lg:grid-cols-5`}
       >
         <h2 className="text-base font-extrabold text-white sm:col-span-2 lg:col-span-5">
-          {editingId ? "تعديل طلب الإجازة" : "طلب إجازة جديد"}
+          طلب إجازة جديد
         </h2>
         <label>
           نوع الإجازة
@@ -270,17 +249,8 @@ export default function LeavesSection({
             type="submit"
             className="rounded-full bg-white px-6 py-2.5 text-xs font-black text-zinc-950"
           >
-            {editingId ? "تحديث" : "إرسال"}
+            إرسال الطلب
           </button>
-          {editingId && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="rounded-full border border-white/15 px-5 py-2.5 text-xs text-white"
-            >
-              تراجع
-            </button>
-          )}
           {days > 0 && <span>عدد الأيام: {days}</span>}
           {message && (
             <span
@@ -308,7 +278,7 @@ export default function LeavesSection({
             {key === "all" ? "الكل" : STATUS_META[key].label}
           </button>
         ))}
-        {canApprove && (
+        {isGM && (
           <input
             type="text"
             value={search}
@@ -326,8 +296,7 @@ export default function LeavesSection({
       {shown.map((lv) => {
         const mine = isMine(lv);
         const locked = lv.quickUnlockOverride === false;
-        const reviewable = canApprove && canReviewLeaveRequest(currentUser, lv);
-        const overlaps = reviewable && lv.status === "pending" ? overlapsFor(lv) : [];
+        const overlaps = isGM && lv.status === "pending" ? overlapsFor(lv) : [];
         return (
           <article key={lv.id} className={`${CARD} space-y-3 p-4 text-xs`}>
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -361,54 +330,43 @@ export default function LeavesSection({
               </p>
             )}
 
-            {/* الإجراءات الأساسية */}
-            <div className="flex flex-wrap items-center gap-2">
-              {mine && lv.status === "pending" && !locked && (
-                <>
+            {isGM ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={notes[lv.id] || ""}
+                  onChange={(e) =>
+                    setNotes((prev) => ({ ...prev, [lv.id]: e.target.value }))
+                  }
+                  placeholder="ملاحظة للموظف (اختياري)"
+                  className="rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-white"
+                />
+                {lv.status === "pending" ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => review(lv.id, "approved")}
+                      className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950"
+                    >
+                      قبول
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => review(lv.id, "rejected")}
+                      className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300"
+                    >
+                      رفض
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => startEdit(lv)}
-                    className="rounded-lg border border-white/15 px-3 py-1.5 text-white"
+                    onClick={() => sendBackToReview(lv.id)}
+                    className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-amber-300"
                   >
-                    تعديل
+                    إرجاع للمراجعة
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => cancel(lv.id)}
-                    className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-rose-300"
-                  >
-                    إلغاء الطلب
-                  </button>
-                </>
-              )}
-              {reviewable && lv.status === "pending" && (
-                <>
-                  <input
-                    type="text"
-                    value={notes[lv.id] || ""}
-                    onChange={(e) =>
-                      setNotes((prev) => ({ ...prev, [lv.id]: e.target.value }))
-                    }
-                    placeholder="ملاحظة (اختياري)"
-                    className="rounded-lg border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => review(lv.id, "approved")}
-                    className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950"
-                  >
-                    قبول
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => review(lv.id, "rejected")}
-                    className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300"
-                  >
-                    رفض
-                  </button>
-                </>
-              )}
-              {isGM && (
+                )}
                 <button
                   type="button"
                   onClick={() => remove(lv.id)}
@@ -416,52 +374,13 @@ export default function LeavesSection({
                 >
                   حذف نهائي
                 </button>
-              )}
-            </div>
-
-            {/* خيارات إضافية (مخفية لتقليل الزحمة) */}
-            {(isGM || mine) && (
-              <details className="text-zinc-400">
-                <summary className="cursor-pointer select-none text-[11px] font-bold text-zinc-400 hover:text-white">
-                  خيارات إضافية
-                </summary>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  {(locked || lv.status !== "pending") && (
-                    <button
-                      type="button"
-                      onClick={() => toggle(lv.id, true)}
-                      className="rounded-lg border border-emerald-500/40 px-3 py-1.5 text-emerald-300"
-                    >
-                      فتح / رجوع للمراجعة
-                    </button>
-                  )}
-                  {!locked && (
-                    <button
-                      type="button"
-                      onClick={() => toggle(lv.id, false)}
-                      className="rounded-lg border border-white/15 px-3 py-1.5 text-zinc-300"
-                    >
-                      قفل الطلب
-                    </button>
-                  )}
-                  {isGM && lv.status !== "pending" && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        returnLeaveToPending(
-                          lv.id,
-                          currentUser,
-                          notes[lv.id] || "إرجاع للمراجعة"
-                        );
-                        onChanged();
-                      }}
-                      className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-amber-300"
-                    >
-                      إرجاع للمراجعة
-                    </button>
-                  )}
-                </div>
-              </details>
+              </div>
+            ) : (
+              <p className="text-[11px] text-zinc-500">
+                {mine && lv.status === "pending"
+                  ? "طلبك قيد المراجعة لدى المدير العام."
+                  : "يمكنك متابعة حالة طلبك هنا."}
+              </p>
             )}
           </article>
         );

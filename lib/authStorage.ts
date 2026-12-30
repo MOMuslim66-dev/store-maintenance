@@ -5,9 +5,11 @@ export type AdminRole =
   | "warehouse_keeper"
   | "sales"
   | "website_coordinator"
-  | "designer"
   | "custom"
-  // Legacy aliases kept for backward compatibility with existing localStorage data
+  // Legacy aliases kept for backward compatibility with existing localStorage data.
+  // "designer" لم يعد دورًا مستقلًا: أي حساب قديم بدور designer يتحول تلقائيًا
+  // إلى "website_coordinator" (منسق الموقع والمحتوى = المصمم داخل لوحة الإدارة).
+  | "designer"
   | "super_admin"
   | "store_admin"
   | "tickets_admin";
@@ -53,6 +55,8 @@ export interface AuditLogEntry {
   action: string;
   target: string;
   createdAt: string;
+  /** طابع زمني رقمي (ms) لضمان دقة المسح حسب الفترة حتى مع اختلاف تنسيق createdAt. */
+  ts?: number;
   syncStatus?: "synced" | "queued";
 }
 
@@ -133,8 +137,8 @@ export const ROLE_LABELS: Record<AdminRole, string> = {
   maintenance_supervisor: "مشرف الصيانة",
   warehouse_keeper: "أمين المخزن",
   sales: "السيلز والعمولات",
-  website_coordinator: "منسق الموقع والمحتوى",
-  designer: "المصمم",
+  website_coordinator: "المصمم / منسق الموقع والمحتوى",
+  designer: "المصمم / منسق الموقع والمحتوى",
   custom: "صلاحيات مخصصة",
   super_admin: "المدير العام",
   store_admin: "منسق الموقع والمحتوى",
@@ -144,14 +148,15 @@ export const ROLE_LABELS: Record<AdminRole, string> = {
 export function normalizeAdminRole(role?: string): AdminRole {
   if (!role) return "sales";
   if (role === "super_admin" || role === "general_manager") return "general_manager";
-  if (role === "store_admin" || role === "website_coordinator") return "website_coordinator";
+  if (role === "store_admin" || role === "website_coordinator" || role === "designer") {
+    return "website_coordinator";
+  }
   if (role === "tickets_admin" || role === "maintenance_supervisor" || role === "technician") {
     return "maintenance_supervisor";
   }
   if (role === "warehouse_keeper" || role === "storekeeper") return "warehouse_keeper";
   if (role === "branch_manager") return "branch_manager";
   if (role === "sales") return "sales";
-  if (role === "designer") return "designer";
   if (role === "custom") return "custom";
   return "sales";
 }
@@ -200,18 +205,6 @@ export function getPermissionsForRole(
       canManageSales: true,
       canManageWarehouse: true,
       canManageBranch: true,
-    };
-  }
-  if (normalized === "designer") {
-    return {
-      canManageSettings: false,
-      canManageStore: false,
-      canManageTickets: false,
-      canManageUsers: false,
-      canViewAuditLog: false,
-      canManageSales: false,
-      canManageWarehouse: false,
-      canManageBranch: false,
     };
   }
   if (normalized === "website_coordinator") {
@@ -647,6 +640,7 @@ export function recordAudit(actor: StaffUser, action: string, target: string): v
     action,
     target,
     createdAt: new Date().toLocaleString("ar-EG"),
+    ts: Date.now(),
     syncStatus: online ? "synced" : "queued",
   };
   const next = [entry, ...getAuditLogs()].slice(0, 600);
@@ -655,6 +649,49 @@ export function recordAudit(actor: StaffUser, action: string, target: string): v
     const queue = readJson<AuditLogEntry[]>(SYNC_QUEUE_KEY, []);
     writeJson(SYNC_QUEUE_KEY, [entry, ...queue].slice(0, 300), "sync-updated");
   }
+}
+
+const ARABIC_INDIC_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+
+/** تحليل createdAt المكتوب بتنسيق ar-EG (أرقام عربية-هندية + ص/م) إلى Epoch ms. */
+function parseAuditCreatedAt(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return Number.NaN;
+  const direct = Date.parse(trimmed);
+  if (Number.isFinite(direct)) return direct;
+
+  const normalized = trimmed
+    .replace(/[٠-٩]/g, (d) => String(ARABIC_INDIC_DIGITS.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
+    .replace(/[،]/g, ",")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const m = normalized.match(
+    /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})(?:,?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?\s*(ص|م|am|pm|a\.m\.|p\.m\.)?/i
+  );
+  if (!m) return Number.NaN;
+
+  const first = Number(m[1]);
+  const second = Number(m[2]);
+  const yearRaw = Number(m[3]);
+  const year = yearRaw < 100 ? 2000 + yearRaw : yearRaw;
+  // التنسيق المصري: يوم/شهر/سنة. لو الرقم الأول > 12 يبقى شهر/يوم/سنة.
+  const day = first > 12 && second <= 12 ? second : first;
+  const month = first > 12 && second <= 12 ? first : second;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return Number.NaN;
+
+  let hours = Number(m[4] ?? 0);
+  const minutes = Number(m[5] ?? 0);
+  const seconds = Number(m[6] ?? 0);
+  const period = (m[7] || "").toLowerCase();
+  const isPm = period === "م" || period === "pm" || period === "p.m.";
+  const isAm = period === "ص" || period === "am" || period === "a.m.";
+  if (isPm && hours < 12) hours += 12;
+  if (isAm && hours === 12) hours = 0;
+
+  const result = new Date(year, month - 1, day, hours, minutes, seconds).getTime();
+  return Number.isFinite(result) ? result : Number.NaN;
 }
 
 export function purgeAuditLogsByRange(
@@ -689,19 +726,31 @@ export function purgeAuditLogsByRange(
           ? 30 * DAY_MS
           : 365 * DAY_MS);
 
-  // createdAt نص محلي (ar-EG) غير قابل للتحليل، لذلك نعتمد على الطابع الزمني
-  // الموجود في بداية المعرّف (id = `${Date.now()}-xxxx`) مع الرجوع إلى createdAt.
+  // createdAt نص محلي (ar-EG) غير قابل للتحليل مباشرة، لذلك نعتمد بالترتيب على:
+  // 1) الحقل الرقمي ts (للسجلات الجديدة).
+  // 2) أول 13 رقمًا متتاليًا (Epoch ms) داخل المعرّف — يغطي id = `${Date.now()}-xxxx`
+  //    وكذلك `note-${Date.now()}-xxxx`.
+  // 3) تحليل createdAt بصيغ متعددة (بما فيها الأرقام العربية-الهندية ٠١٢...).
   const entryTimestamp = (entry: AuditLogEntry): number => {
-    const fromId = Number(String(entry.id).split("-")[0]);
-    if (Number.isFinite(fromId) && fromId > 0) return fromId;
-    const parsed = Date.parse(entry.createdAt);
-    return Number.isFinite(parsed) ? parsed : Number.NaN;
+    const direct = Number(entry.ts);
+    if (Number.isFinite(direct) && direct > 1_000_000_000_000) return direct;
+
+    const idMatch = String(entry.id ?? "").match(/\d{13}/);
+    if (idMatch) {
+      const fromId = Number(idMatch[0]);
+      if (Number.isFinite(fromId) && fromId > 0) return fromId;
+    }
+
+    return parseAuditCreatedAt(String(entry.createdAt ?? ""));
   };
 
+  // نحذف السجلات الواقعة داخل الفترة المختارة (آخر يوم/أسبوع/شهر/سنة)،
+  // ونحتفظ بالأقدم منها وبالسجلات مجهولة التاريخ.
   const kept = current.filter((entry) => {
     const ts = entryTimestamp(entry);
     if (!Number.isFinite(ts)) return true; // لا نحذف سجلاً مجهول التاريخ
-    return ts >= cutoff;
+    if (ts > Date.now() + 60_000) return true; // تاريخ مستقبلي غير منطقي
+    return ts < cutoff;
   });
   const deletedCount = Math.max(0, current.length - kept.length);
   writeJson(AUDIT_KEY, kept, "audit-updated");
@@ -804,15 +853,12 @@ export function updateLeaveRequest(
   if (!patch.fromDate || !patch.toDate || !patch.reason.trim()) {
     return { ok: false, message: "يرجى إكمال بيانات الإجازة." };
   }
+  if (!isEffectiveGeneralManager(actor)) {
+    return { ok: false, message: "تعديل طلبات الإجازة متاح للمدير العام فقط." };
+  }
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
   if (!target) return { ok: false, message: "الطلب غير موجود." };
-  if (target.employeeCode !== actor.employeeCode && !isEffectiveGeneralManager(actor)) {
-    return { ok: false, message: "غير مسموح بتعديل طلب موظف آخر." };
-  }
-  if (target.quickUnlockOverride === false && !isEffectiveGeneralManager(actor)) {
-    return { ok: false, message: "الطلب مقفول. افتحه أولاً." };
-  }
   const updatedAt = new Date().toLocaleString("ar-EG");
   const next = list.map((l) =>
     l.id === leaveId
@@ -839,15 +885,12 @@ export function cancelLeaveRequest(
   leaveId: string,
   actor: StaffUser
 ): { ok: boolean; message: string } {
+  if (!isEffectiveGeneralManager(actor)) {
+    return { ok: false, message: "إلغاء طلبات الإجازة متاح للمدير العام فقط." };
+  }
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
   if (!target) return { ok: false, message: "الطلب غير موجود." };
-  if (target.employeeCode !== actor.employeeCode && !isEffectiveGeneralManager(actor)) {
-    return { ok: false, message: "غير مسموح بإلغاء طلب موظف آخر." };
-  }
-  if (target.quickUnlockOverride === false && !isEffectiveGeneralManager(actor)) {
-    return { ok: false, message: "الطلب مقفول. افتحه أولاً." };
-  }
   writeJson(LEAVES_KEY, list.filter((l) => l.id !== leaveId), "leaves-updated");
   recordAudit(actor, "إلغاء طلب إجازة", `${target.employeeCode} - ${target.leaveType}`);
   return { ok: true, message: "تم إلغاء طلب الإجازة." };
@@ -876,26 +919,11 @@ export function deleteLeaveRequest(
   return { ok: true, message: "تم حذف طلب الإجازة نهائياً." };
 }
 
-// قاعدة الموافقة: المدير العام يراجع أي طلب. مدير الفرع يراجع طلبات موظفي فرعه فقط،
-// وطلبه هو (أو طلب مدير فرع آخر) للمدير العام.
+// قاعدة الإجازات: المدير العام فقط هو اللي يراجع الطلبات ويرجّعها للمراجعة ويحذفها،
+// أما باقي الموظفين فبيقدّموا الطلب ويتابعوا حالته فقط.
 export function canReviewLeaveRequest(reviewer: StaffUser, request: LeaveRequest): boolean {
-  const meta = readJson<Record<string, { roleKey?: string }>>("bebo_masr_staff_meta_v1", {});
-  const rolesOf = (user: StaffUser) => {
-    const metaRole = meta[user.employeeCode.toUpperCase()]?.roleKey;
-    return [metaRole || user.role, ...(user.secondaryRoles || [])].map((r) => normalizeAdminRole(r));
-  };
-
-  const reviewerRoles = rolesOf(reviewer);
-  if (isEffectiveGeneralManager(reviewer) || reviewerRoles.includes("general_manager")) return true;
-  if (!reviewerRoles.includes("branch_manager")) return false;
-
-  const code = request.employeeCode.toUpperCase();
-  if (code === reviewer.employeeCode.toUpperCase()) return false;
-  const requester = getStaffUsers().find((u) => u.employeeCode.toUpperCase() === code);
-  if (!requester) return false;
-  const requesterRoles = rolesOf(requester);
-  if (requesterRoles.includes("general_manager") || requesterRoles.includes("branch_manager")) return false;
-  return !reviewer.branchId || reviewer.branchId === "ALL" || request.branchId === reviewer.branchId;
+  if (!request) return false;
+  return isEffectiveGeneralManager(reviewer);
 }
 
 export function reviewLeaveRequest(
@@ -962,18 +990,15 @@ export function quickToggleLeaveAccess(
   const list = getLeaveRequests();
   const target = list.find((l) => l.id === leaveId);
   if (!target) return { ok: false, message: "الطلب غير موجود." };
-  const isOwner = target.employeeCode.toUpperCase() === actor.employeeCode.toUpperCase();
-  const isManager = isEffectiveGeneralManager(actor);
-  if (!isManager && !isOwner) {
-    return { ok: false, message: "غير مسموح بتغيير حالة الفتح السريع لهذا الطلب." };
+  if (!isEffectiveGeneralManager(actor)) {
+    return { ok: false, message: "التحكم في طلبات الإجازة وإرجاعها للمراجعة متاح للمدير العام فقط." };
   }
   const next = list.map((l) =>
     l.id === leaveId
       ? {
           ...l,
           quickUnlockOverride: allowQuickAccess,
-          // إعادة الطلب المرفوض للمراجعة متاحة للمدير العام فقط، مش لصاحب الطلب.
-          status: allowQuickAccess && isManager ? ("pending" as const) : l.status,
+          status: allowQuickAccess ? ("pending" as const) : l.status,
           updatedAt: new Date().toLocaleString("ar-EG"),
         }
       : l

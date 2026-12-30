@@ -2,6 +2,29 @@
 // المتجر والصيانة، فأي تعديل هنا بيأثر على /admin فقط ولا يوصل أبدًا
 // لصفحة المتجر اللي بيشوفها العميل، ومدير الموقع مش بيكتب في المفتاح ده.
 
+export type OwnerAdminFont = "cairo" | "tajawal" | "poppins" | "inter";
+
+export const OWNER_ADMIN_FONT_OPTIONS: { key: OwnerAdminFont; label: string }[] = [
+  { key: "cairo", label: "Cairo (عربي)" },
+  { key: "tajawal", label: "Tajawal (عربي)" },
+  { key: "poppins", label: "Poppins (لاتيني)" },
+  { key: "inter", label: "Inter (لاتيني)" },
+];
+
+export const OWNER_ADMIN_FONT_MAP: Record<OwnerAdminFont, string> = {
+  cairo: "var(--font-cairo), 'Cairo', sans-serif",
+  tajawal: "var(--font-tajawal), 'Tajawal', sans-serif",
+  poppins: "var(--font-poppins), 'Poppins', sans-serif",
+  inter: "var(--font-inter), 'Inter', sans-serif",
+};
+
+const VALID_ADMIN_FONTS: ReadonlySet<OwnerAdminFont> = new Set([
+  "cairo",
+  "tajawal",
+  "poppins",
+  "inter",
+]);
+
 export interface OwnerAdminTheme {
   enabled: boolean;
   bgColor: string;
@@ -9,6 +32,9 @@ export interface OwnerAdminTheme {
   surfaceColor: string;
   accentColor: string;
   headerBgColor: string;
+  fontFamily: OwnerAdminFont;
+  /** نسبة تعتيم صورة الخلفية (0 - 90) لتحسين وضوح المحتوى. */
+  bgDimPercent: number;
 }
 
 export const OWNER_ADMIN_THEME_KEY = "bebo_owner_admin_theme_v1";
@@ -21,6 +47,8 @@ export const DEFAULT_OWNER_ADMIN_THEME: OwnerAdminTheme = {
   surfaceColor: "#12141a",
   accentColor: "#34d399",
   headerBgColor: "#0b0c10",
+  fontFamily: "cairo",
+  bgDimPercent: 35,
 };
 
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -42,10 +70,16 @@ function sanitizeHexColor(value: unknown, fallback: string): string {
   return HEX_COLOR_RE.test(trimmed) ? expandHex(trimmed) : fallback;
 }
 
+const SAFE_IMAGE_DATA_RE =
+  /^data:image\/(png|jpe?g|webp|gif);base64,[a-zA-Z0-9+/=]+$/i;
+
 function sanitizeBgImage(value: unknown): string {
   if (typeof value !== "string") return "";
-  const trimmed = value.trim().slice(0, 500);
+  const trimmed = value.trim();
   if (!trimmed) return "";
+  // صورة مرفوعة محليًا (base64) بعد ضغطها من readImageFile — بحد أقصى آمن للتخزين المحلي.
+  if (trimmed.length <= 1_000_000 && SAFE_IMAGE_DATA_RE.test(trimmed)) return trimmed;
+  if (trimmed.length > 500) return "";
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
   try {
     const parsed = new URL(trimmed);
@@ -70,6 +104,17 @@ export function normalizeOwnerAdminTheme(raw: unknown): OwnerAdminTheme {
     surfaceColor: sanitizeHexColor(input.surfaceColor, DEFAULT_OWNER_ADMIN_THEME.surfaceColor),
     accentColor: sanitizeHexColor(input.accentColor, DEFAULT_OWNER_ADMIN_THEME.accentColor),
     headerBgColor: sanitizeHexColor(input.headerBgColor, DEFAULT_OWNER_ADMIN_THEME.headerBgColor),
+    fontFamily:
+      typeof input.fontFamily === "string" &&
+      VALID_ADMIN_FONTS.has(input.fontFamily as OwnerAdminFont)
+        ? (input.fontFamily as OwnerAdminFont)
+        : DEFAULT_OWNER_ADMIN_THEME.fontFamily,
+    bgDimPercent: Math.round(
+      Math.min(
+        90,
+        Math.max(0, Number(input.bgDimPercent ?? DEFAULT_OWNER_ADMIN_THEME.bgDimPercent) || 0)
+      )
+    ),
   };
 }
 
@@ -109,7 +154,11 @@ export function ownerAdminThemeToStyle(theme: OwnerAdminTheme): Record<string, s
     backgroundSize: "cover",
     backgroundPosition: "center",
     backgroundAttachment: "fixed",
+    fontFamily: OWNER_ADMIN_FONT_MAP[theme.fontFamily],
   };
-  if (theme.bgImage) style.backgroundImage = `url("${theme.bgImage.replace(/"/g, "")}")`;
+  if (theme.bgImage) {
+    const dim = Math.min(0.9, Math.max(0, theme.bgDimPercent / 100));
+    style.backgroundImage = `linear-gradient(rgba(0,0,0,${dim}), rgba(0,0,0,${dim})), url("${theme.bgImage.replace(/"/g, "")}")`;
+  }
   return style;
 }

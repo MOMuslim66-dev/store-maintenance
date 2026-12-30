@@ -1,14 +1,16 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import AdminMediaStudio from "@/components/AdminMediaStudio";
 import LeavesSection from "@/components/admin/LeavesSection";
 import DesignerStudio from "@/components/DesignerStudio";
+import OwnerOperationsPanels from "@/components/owner/OwnerOperationsPanels";
 import { DEFAULT_OWNER_ADMIN_THEME, getOwnerAdminTheme, ownerAdminThemeToStyle, OWNER_ADMIN_THEME_EVENT } from "@/lib/owner/ownerAdminTheme";
 import CommissionControl, { CommissionRoleType } from "@/components/admin/CommissionControl";
 import TargetBoard, { SalesMotivationCard } from "@/components/admin/TargetBoard";
 import { hasRolePermission } from "@/lib/permissions";
+import { deductSparePartsFromText } from "@/lib/owner/operations";
+import { enqueueWebhookEvent } from "@/lib/owner/architecture";
 import {
   AdminPermissions,
   AdminRole,
@@ -119,6 +121,7 @@ import {
 
 type AdminSection =
   | "dashboard"
+  | "operations"
   | "store"
   | "tickets"
   | "warehouse"
@@ -126,7 +129,8 @@ type AdminSection =
   | "settings"
   | "users"
   | "leaves"
-  | "audit";
+  | "audit"
+  | "design";
 
 type StoreSubTab = "products" | "categories";
 type SettingsSubTab = "design" | "media" | "branding" | "branches";
@@ -247,7 +251,6 @@ const ALL_EXTENDED_ROLES: ExtendedRoleKey[] = [
   "warehouse_keeper",
   "sales",
   "website_coordinator",
-  "designer",
 ];
 
 const EXTENDED_ROLE_SET = new Set<ExtendedRoleKey>(ALL_EXTENDED_ROLES);
@@ -720,7 +723,7 @@ function LiveDesignPreview({
         <button
           type="button"
           onClick={onConfirmApply}
-          className="rounded-full bg-[var(--owner-accent,#34d399)] px-4 py-1.5 text-xs font-black text-zinc-950 hover:bg-emerald-300"
+          className="rounded-full bg-[var(--owner-accent,#34d399)] px-4 py-1.5 text-xs font-black text-zinc-950 hover:bg-[var(--owner-accent-hover-solid,#6ee7b7)]"
         >
           تأكيد التطبيق
         </button>
@@ -735,8 +738,10 @@ function getInitials(name: string): string {
   return name.slice(0, 2).toUpperCase() || "BM";
 }
 
-function getAllowedSections(perms: AdminPermissions): AdminSection[] {
+function getAllowedSections(perms: AdminPermissions, withDesign = false): AdminSection[] {
   const list: AdminSection[] = ["dashboard", "leaves"];
+  if (withDesign) list.push("design");
+  // ملاحظة: قسم «التشغيل اليومي» يُضاف للمدير العام فقط من داخل الصفحة (حساسية الأرباح والمصروفات).
   for (const { key } of PERMISSION_LABELS) {
     if (perms[key]) {
       const sec = PERMISSION_TO_SECTION[key];
@@ -756,6 +761,43 @@ function generateNextEmployeeCode(users: StaffUser[]): string {
     }
   }
   return `S${maxNum}`;
+}
+
+function PasswordInput({
+  className = "",
+  wrapperClassName = "relative",
+  ...props
+}: React.InputHTMLAttributes<HTMLInputElement> & { wrapperClassName?: string }) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className={wrapperClassName}>
+      <input
+        {...props}
+        type={show ? "text" : "password"}
+        className={`${className} pe-10`}
+      />
+      <button
+        type="button"
+        onClick={() => setShow((v) => !v)}
+        aria-label={show ? "إخفاء كلمة السر" : "إظهار كلمة السر"}
+        title={show ? "إخفاء كلمة السر" : "إظهار كلمة السر"}
+        className="absolute inset-y-0 end-0 flex w-9 items-center justify-center text-zinc-400 transition hover:text-white"
+      >
+        {show ? (
+          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M3 3l18 18" />
+            <path d="M10.6 10.6a2 2 0 002.8 2.8" />
+            <path d="M9.9 5.1A10.7 10.7 0 0112 5c5 0 9 4.5 10 7-0.4 1-1.2 2.2-2.3 3.2M6.2 6.7C4.2 8 2.7 9.8 2 12c1 2.5 5 7 10 7 1.7 0 3.3-0.5 4.7-1.3" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M2 12c1-2.5 5-7 10-7s9 4.5 10 7c-1 2.5-5 7-10 7S3 14.5 2 12z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        )}
+      </button>
+    </div>
+  );
 }
 
 export default function AdminPage() {
@@ -1096,8 +1138,6 @@ export default function AdminPage() {
     return isEffectiveGeneralManager(currentUser) || effectiveRoleKey === "general_manager";
   }, [currentUser, effectiveRoleKey]);
 
-  const isBranchMgr = effectiveRoleKey === "branch_manager";
-
   const canDesign = useMemo(() => {
     if (!currentUser) return false;
     const keys = [effectiveRoleKey, ...toExtendedRoleKeys(currentUser.secondaryRoles)];
@@ -1107,18 +1147,39 @@ export default function AdminPage() {
         (hasRolePermission(r, "edit_branding_draft") && hasRolePermission(r, "publish_branding"))
     );
   }, [currentUser, effectiveRoleKey]);
-  const canApproveLeaves = isGM || isBranchMgr;
-  const allowedSections = useMemo(
-    () => getAllowedSections(effectivePermissions),
-    [effectivePermissions]
-  );
+  // الإجازات: المدير العام فقط هو اللي يعتمد/يرفض/يرجّع للمراجعة/يحذف.
+  const canApproveLeaves = isGM;
+
+  // حساب «المصمم» (website_coordinator) غير المدير العام: يشتغل داخل لوحة الإدارة
+  // لكن أدواته هي استوديو التصميم + الإجازات فقط (نفس نظام إجازات باقي الموظفين).
+  // لا يرى بيانات الموظفين أو المبيعات أو المخزون.
+  const designOnly = useMemo(() => {
+    if (!canDesign || isGM) return false;
+    return (
+      !effectivePermissions.canManageTickets &&
+      !effectivePermissions.canManageSales &&
+      !effectivePermissions.canManageWarehouse &&
+      !effectivePermissions.canManageUsers &&
+      !effectivePermissions.canViewAuditLog &&
+      !effectivePermissions.canManageBranch
+    );
+  }, [canDesign, isGM, effectivePermissions]);
+
+  const allowedSections = useMemo(() => {
+    if (designOnly) return ["design", "leaves"] as AdminSection[];
+    const base = getAllowedSections(effectivePermissions, canDesign);
+    // التشغيل اليومي (نبض اليوم/الخزنة/المخزون/CRM/الأدوات) للمدير العام فقط.
+    if (isGM && !base.includes("operations")) base.splice(1, 0, "operations");
+    return base;
+  }, [designOnly, effectivePermissions, canDesign, isGM]);
 
   useEffect(() => {
     if (!allowedSections.includes(activeSection)) {
-      const fixTimer = window.setTimeout(() => setActiveSection("dashboard"), 0);
+      const fallback: AdminSection = designOnly && allowedSections.includes("design") ? "design" : "dashboard";
+      const fixTimer = window.setTimeout(() => setActiveSection(fallback), 0);
       return () => window.clearTimeout(fixTimer);
     }
-  }, [allowedSections, activeSection]);
+  }, [allowedSections, activeSection, designOnly]);
 
   useEffect(() => {
     const refresh = () => setOwnerAdminTheme(getOwnerAdminTheme());
@@ -1352,6 +1413,11 @@ export default function AdminPage() {
     const priceNum = Number(prodPrice);
     if (!prodName.trim() || Number.isNaN(priceNum) || priceNum < 0) return;
 
+    const existingProduct =
+      editingProductId !== null ? products.find((p) => p.id === editingProductId) : undefined;
+    const nextMainImage = isSafeMediaUrl(prodImage) ? prodImage.trim() : FALLBACK_IMAGE;
+    // الحفاظ على معرض الصور وفيديو المنتج اللذين أضافهما المصمم عند تعديل بيانات أخرى من هنا
+    const keepGallery = Boolean(existingProduct && existingProduct.image === nextMainImage);
     const saved = upsertProduct({
       id: editingProductId ?? undefined,
       name: prodName.trim(),
@@ -1359,7 +1425,13 @@ export default function AdminPage() {
       wholesalePrice: Number(prodWholesale) || Math.round(priceNum * 0.8),
       quantity: Math.max(0, Number(prodQty) || 0),
       category: prodCategory || categories[0] || "إكسسوارات",
-      image: isSafeMediaUrl(prodImage) ? prodImage.trim() : FALLBACK_IMAGE,
+      image: nextMainImage,
+      images: keepGallery
+        ? existingProduct?.images
+        : existingProduct?.images?.length
+          ? [nextMainImage, ...existingProduct.images.filter((u) => u !== nextMainImage)]
+          : [nextMainImage],
+      videoUrl: keepGallery ? existingProduct?.videoUrl : existingProduct?.videoUrl,
       branchId: prodBranchId || "ALL",
     });
 
@@ -1418,15 +1490,39 @@ export default function AdminPage() {
       note: composedNote || "تم تسجيل التذكرة.",
     });
 
+    // خصم قطع الغيار المستهلكة تلقائيًا من مخزون قطع الغيار (مثال: "شاشة x1، بطارية x2")
+    const deductions = deductSparePartsFromText(ticketUsedParts, `#${saved.id}`);
+    const deductedNote =
+      deductions.length > 0
+        ? ` • قطع مخصومة: ${deductions
+            .filter((d) => d.deducted > 0)
+            .map((d) => `${d.name} (-${d.deducted})`)
+            .join("، ")}`
+        : "";
+
     recordAudit(currentUser, "حفظ تذكرة صيانة", `#${saved.id} - ${saved.device}`);
+    void enqueueWebhookEvent("ticket.updated", {
+      ticketId: saved.id,
+      device: saved.device,
+      status: saved.status,
+      branchId: saved.branchId,
+      repairCost: saved.repairCost ?? 0,
+    });
     reloadAllData();
-    showToast(`تم حفظ التذكرة #${saved.id}`);
+    showToast(`تم حفظ التذكرة #${saved.id}${deductedNote}`);
   };
 
   const handleQuickTicketStatus = (t: Ticket, nextStatus: string) => {
     if (!currentUser || !effectivePermissions.canManageTickets) return;
     saveTicketToStorage({ ...t, status: nextStatus });
     recordAudit(currentUser, "تغيير حالة تذكرة سريع", `#${t.id} -> ${nextStatus}`);
+    void enqueueWebhookEvent("ticket.updated", {
+      ticketId: t.id,
+      device: t.device,
+      status: nextStatus,
+      branchId: t.branchId || "BR-01",
+      repairCost: t.repairCost ?? 0,
+    });
     reloadAllData();
   };
 
@@ -2077,7 +2173,7 @@ export default function AdminPage() {
           {!resetMode ? (
             <form onSubmit={handleLoginSubmit} className="space-y-4">
               <input type="text" value={loginUsername} onChange={(e) => setLoginUsername(e.target.value)} placeholder="اسم المستخدم" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none" />
-              <input type="password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="الرقم السري" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none" />
+              <PasswordInput value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="الرقم السري" wrapperClassName="relative" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-3 text-sm text-white outline-none" />
               {loginError && <p className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs font-bold text-rose-300">{loginError}</p>}
               <button type="submit" className="w-full rounded-full bg-white py-3 text-sm font-black text-zinc-950">دخول</button>
               <button type="button" onClick={() => { setResetMode(true); setResetMsg(""); }} className="w-full text-center text-xs text-zinc-400 hover:text-white">نسيت الرقم السري؟ إرسال طلب استرجاع</button>
@@ -2096,32 +2192,39 @@ export default function AdminPage() {
     );
   }
 
-  // المصمم (designer أو منسق الموقع) بدون صلاحيات إدارية بيدخل مباشرة على لوحته
-  // الخاصة من نفس رابط /admin، ومش بيوصل لإعدادات الإدارة أو بيانات الموظفين.
-  const isDesignerOnly =
-    (effectiveRoleKey === "designer" || effectiveRoleKey === "website_coordinator") && !isGM;
-  if (isDesignerOnly) {
-    return <DesignerStudio />;
-  }
-
-
-  const navItems: { id: AdminSection; label: string; badge?: number }[] = [
-    { id: "dashboard", label: "الرئيسية" },
-    ...(effectivePermissions.canManageStore ? [{ id: "store" as const, label: "المتجر والأقسام" }] : []),
-    ...(effectivePermissions.canManageTickets ? [{ id: "tickets" as const, label: "تذاكر الصيانة" }] : []),
-    ...(effectivePermissions.canManageWarehouse || isGM
-      ? [{ id: "warehouse" as const, label: "المخازن والمرتجعات", badge: pendingReturnsCount || pendingDrafts.length || undefined }]
-      : []),
-    ...(effectivePermissions.canManageSales ? [{ id: "sales" as const, label: "المبيعات والعمولات" }] : []),
-    ...(effectivePermissions.canManageSettings || effectivePermissions.canManageBranch
-      ? [{ id: "settings" as const, label: "التصميم والفروع" }]
-      : []),
-    ...(effectivePermissions.canManageUsers
-      ? [{ id: "users" as const, label: "الموظفون والجلسات", badge: resetRequests.filter((r) => r.status === "pending").length || undefined }]
-      : []),
-    { id: "leaves", label: "الإجازات", badge: canApproveLeaves && currentUser ? leaves.filter((l) => l.status === "pending" && canReviewLeaveRequest(currentUser, l)).length || undefined : undefined },
-    ...(effectivePermissions.canViewAuditLog ? [{ id: "audit" as const, label: "سجل التحركات" }] : []),
-  ];
+  // المصمم (حساب «المصمم / منسق الموقع والمحتوى») يعمل الآن داخل لوحة الإدارة نفسها:
+  // يرى استوديو التصميم + الإجازات فقط، دون بيانات الموظفين أو المبيعات أو المخزون.
+  const navItems: { id: AdminSection; label: string; badge?: number }[] = designOnly
+    ? [
+        { id: "design", label: "استوديو التصميم" },
+        {
+          id: "leaves",
+          label: "الإجازات",
+        },
+      ]
+    : [
+        { id: "dashboard", label: "الرئيسية" },
+        ...(isGM ? [{ id: "operations" as const, label: "التشغيل اليومي" }] : []),
+        ...(canDesign ? [{ id: "design" as const, label: "استوديو التصميم" }] : []),
+        ...(effectivePermissions.canManageStore ? [{ id: "store" as const, label: "المتجر والأقسام" }] : []),
+        ...(effectivePermissions.canManageTickets ? [{ id: "tickets" as const, label: "تذاكر الصيانة" }] : []),
+        ...(effectivePermissions.canManageWarehouse || isGM
+          ? [{ id: "warehouse" as const, label: "المخازن والمرتجعات", badge: pendingReturnsCount || pendingDrafts.length || undefined }]
+          : []),
+        ...(effectivePermissions.canManageSales ? [{ id: "sales" as const, label: "المبيعات والعمولات" }] : []),
+        ...(effectivePermissions.canManageSettings || effectivePermissions.canManageBranch
+          ? [{ id: "settings" as const, label: "التصميم والفروع" }]
+          : []),
+        ...(effectivePermissions.canManageUsers
+          ? [{ id: "users" as const, label: "الموظفون والجلسات", badge: resetRequests.filter((r) => r.status === "pending").length || undefined }]
+          : []),
+        {
+          id: "leaves",
+          label: "الإجازات",
+          badge: canApproveLeaves && currentUser ? leaves.filter((l) => l.status === "pending" && canReviewLeaveRequest(currentUser, l)).length || undefined : undefined,
+        },
+        ...(effectivePermissions.canViewAuditLog ? [{ id: "audit" as const, label: "سجل التحركات" }] : []),
+      ];
 
   const sampleTicket = Object.values(tickets)[0] || {
     id: "REP-1024",
@@ -2139,12 +2242,12 @@ export default function AdminPage() {
         </div>
       )}
 
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-[var(--owner-header-bg,#0b0c10)]/95 backdrop-blur-xl">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[var(--owner-header-bg,rgba(11,12,16,0.95))] backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
             <button type="button" onClick={() => setMobileMenuOpen((v) => !v)} className="rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-xs font-bold text-white lg:hidden">القائمة</button>
             <span className="text-lg font-black text-white">لوحة الإدارة</span>
-            <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${isOnline ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
+            <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${isOnline ? "bg-[var(--owner-accent-soft,rgba(16,185,129,0.15))] text-[var(--owner-accent,#34d399)]" : "bg-amber-500/15 text-amber-300"}`}>
               {isOnline ? "أونلاين" : `أوفلاين (${queuedCount})`}
             </span>
           </div>
@@ -2157,7 +2260,7 @@ export default function AdminPage() {
             )}
             {isGM && (
               <>
-                <button type="button" onClick={handleExportHrCsv} className="rounded-full border border-[var(--owner-accent,#34d399)]/40 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-black text-emerald-200">
+                <button type="button" onClick={handleExportHrCsv} className="rounded-full border border-[var(--owner-accent-border,rgba(52,211,153,0.4))] bg-[var(--owner-accent-soft,rgba(16,185,129,0.15))] px-3.5 py-1.5 text-xs font-black text-[var(--owner-accent,#34d399)]">
                   تصدير HR / العمولات CSV
                 </button>
                 <select value={activeBranchFilter} onChange={(e) => setActiveBranchFilter(e.target.value)} className="rounded-xl border border-white/15 bg-[var(--owner-surface,#12141a)] px-3 py-2 text-xs font-bold text-white outline-none">
@@ -2200,26 +2303,40 @@ export default function AdminPage() {
                 </button>
               );
             })}
-            {canDesign && (
-              <Link
-                href="/designer"
-                className="mt-1.5 flex w-full items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm font-bold text-emerald-300 transition hover:bg-emerald-500/20"
-              >
-                <span>لوحة المصمم</span>
-                <span className="text-[11px]">↗</span>
-              </Link>
-            )}
           </nav>
         </aside>
 
         <main className="min-w-0 space-y-6">
+          {activeSection === "design" && canDesign && (
+            <section className="space-y-4">
+              <DesignerStudio embedded />
+            </section>
+          )}
+
+          {activeSection === "operations" && isGM && (
+            <section className="space-y-4">
+              <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5">
+                <p className="text-[11px] font-bold tracking-[0.18em] text-[var(--owner-accent,#34d399)] uppercase">
+                  DAILY OPERATIONS
+                </p>
+                <h2 className="mt-1 text-xl font-black text-white">التشغيل اليومي</h2>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                  نبض اليوم، الخزنة والمصروفات النثرية، رادار الصيانة والضمان، ذكاء المخزون، CRM، وأدوات اليوم.
+                  هذه الوحدة كانت مكررة داخل /owner وانتقلت هنا؛ لوحة /owner مخصصة الآن لإدارة المنصة والحوكمة فقط.
+                  الترتيب والإخفاء يُضبطان من «مصمم لوحة المالك» داخل /owner.
+                </p>
+              </div>
+              <OwnerOperationsPanels />
+            </section>
+          )}
+
           {activeSection === "dashboard" && (
             <section className="space-y-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">المنتجات</p><p className="mt-2 text-3xl font-black text-white">{products.filter((p) => matchesBranch(p.branchId)).length}</p></div>
                 <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">تذاكر الصيانة</p><p className="mt-2 text-3xl font-black text-white">{filteredTickets.length}</p></div>
                 <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">مرتجعات بانتظار المخزن</p><p className="mt-2 text-3xl font-black text-amber-300">{pendingReturnsCount}</p></div>
-                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">الوقت النشط (جلسة)</p><p className="mt-2 text-3xl font-black text-emerald-300">{sessionMinutesTick} د</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">الوقت النشط (جلسة)</p><p className="mt-2 text-3xl font-black text-[var(--owner-accent,#34d399)]">{sessionMinutesTick} د</p></div>
               </div>
 
               {isGM && (
@@ -2245,11 +2362,11 @@ export default function AdminPage() {
               <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-6">
                 <h2 className="text-lg font-extrabold text-white">تغيير الرقم السري الشخصي</h2>
                 <form onSubmit={handleChangeOwnPass} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <input type="password" value={oldPassInput} onChange={(e) => setOldPassInput(e.target.value)} placeholder="الحالي" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
-                  <input type="password" value={newPassInput} onChange={(e) => setNewPassInput(e.target.value)} placeholder="الجديد" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                  <PasswordInput value={oldPassInput} onChange={(e) => setOldPassInput(e.target.value)} placeholder="الحالي" wrapperClassName="relative" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                  <PasswordInput value={newPassInput} onChange={(e) => setNewPassInput(e.target.value)} placeholder="الجديد" wrapperClassName="relative" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                   <button type="submit" className="rounded-xl bg-white px-5 py-2.5 text-sm font-extrabold text-zinc-950">تحديث</button>
                 </form>
-                {passMsg && <p className="mt-3 text-xs font-bold text-emerald-300">{passMsg}</p>}
+                {passMsg && <p className="mt-3 text-xs font-bold text-[var(--owner-accent,#34d399)]">{passMsg}</p>}
               </div>
             </section>
           )}
@@ -2425,7 +2542,7 @@ export default function AdminPage() {
                         <span className="font-bold text-white">{d.items.length} صنف • {d.uploadedByName} ({d.createdAt}) {d.deltaHash ? `• #${d.deltaHash}` : ""}</span>
                         {isGM && (
                           <div className="flex gap-2">
-                            <button type="button" onClick={() => handleApproveDraft(d)} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">اعتماد</button>
+                            <button type="button" onClick={() => handleApproveDraft(d)} className="rounded-lg bg-[var(--owner-accent,#34d399)] px-3 py-1.5 font-black text-zinc-950">اعتماد</button>
                             <button type="button" onClick={() => handleRejectDraft(d.id)} className="rounded-lg border border-rose-500/40 px-3 py-1.5 font-bold text-rose-300">رفض</button>
                           </div>
                         )}
@@ -2454,7 +2571,7 @@ export default function AdminPage() {
                     <span>{tr.itemName} × {tr.quantity} ({branchNameMap[tr.fromBranchId] || tr.fromBranchId} ← {branchNameMap[tr.toBranchId] || tr.toBranchId})</span>
                     <div className="flex gap-2">
                       {tr.status === "requested" && <button type="button" onClick={() => handleTransferStatus(tr.id, "dispatched")} className="rounded-lg bg-sky-500/20 px-2.5 py-1 text-sky-300">شحن</button>}
-                      {tr.status === "dispatched" && <button type="button" onClick={() => handleTransferStatus(tr.id, "received")} className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-emerald-300">استلام</button>}
+                      {tr.status === "dispatched" && <button type="button" onClick={() => handleTransferStatus(tr.id, "received")} className="rounded-lg bg-[var(--owner-accent-hover,rgba(16,185,129,0.2))] px-2.5 py-1 text-[var(--owner-accent,#34d399)]">استلام</button>}
                     </div>
                   </div>
                 ))}
@@ -2466,7 +2583,7 @@ export default function AdminPage() {
             <section className="space-y-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">مبيعات الشهر</p><p className="mt-2 text-2xl font-black text-white">{totalMonthSalesAmount} ج.م</p></div>
-                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">العمولات المؤكدة (بعد التارجت)</p><p className="mt-2 text-2xl font-black text-emerald-300">{totalMonthCommissions} ج.م</p></div>
+                <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><p className="text-xs text-zinc-400">العمولات المؤكدة (بعد التارجت)</p><p className="mt-2 text-2xl font-black text-[var(--owner-accent,#34d399)]">{totalMonthCommissions} ج.م</p></div>
                 <div className="rounded-2xl border border-white/10 bg-[var(--owner-surface,#12141a)] p-5"><label className="text-xs text-zinc-400">الشهر</label><input type="month" value={selectedMonthKey} onChange={(e) => setSelectedMonthKey(e.target.value)} className="mt-2 w-full rounded-xl border border-white/15 bg-[#0b0c10] px-3 py-2 text-sm text-white" /></div>
               </div>
 
@@ -2687,7 +2804,7 @@ export default function AdminPage() {
                         <input type="text" value={empCode} onChange={(e) => setEmpCode(e.target.value)} placeholder="الكود (مثال: S1 أو A1)" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                         <input type="text" value={empName} onChange={(e) => setEmpName(e.target.value)} placeholder="الاسم" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                         <input type="text" value={empUsername} onChange={(e) => setEmpUsername(e.target.value)} placeholder="اسم المستخدم" className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
-                        <input type="password" value={empPassword} onChange={(e) => setEmpPassword(e.target.value)} placeholder={editingStaffId ? "اتركه فارغاً للإبقاء على الحالي" : "الباسورد الافتراضي (123)"} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
+                        <PasswordInput value={empPassword} onChange={(e) => setEmpPassword(e.target.value)} placeholder={editingStaffId ? "اتركه فارغاً للإبقاء على الحالي" : "الباسورد الافتراضي (123)"} wrapperClassName="relative" className="w-full rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white" />
                         <select value={empRole} onChange={(e) => { const r = e.target.value as ExtendedRoleKey; setEmpRole(r); setEmpPerms(buildPermissionsForExtendedRole(r, getPermissionsForRole(r), empSecondaryRoles)); }} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{ALL_EXTENDED_ROLES.map((r) => <option key={r} value={r}>{EXTENDED_ROLE_LABELS[r]}</option>)}</select>
                         <select value={empBranchId} onChange={(e) => setEmpBranchId(e.target.value)} className="rounded-xl border border-white/15 bg-[#0b0c10] px-4 py-2.5 text-sm text-white">{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>
                       </div>
@@ -2705,7 +2822,7 @@ export default function AdminPage() {
                                   setEmpSecondaryRoles(next);
                                   setEmpPerms(buildPermissionsForExtendedRole(empRole, getPermissionsForRole(empRole), next));
                                 }}
-                                className={`rounded-full px-3.5 py-1.5 text-[11px] font-bold transition ${picked ? "bg-emerald-500 text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300 hover:border-white/30"}`}
+                                className={`rounded-full px-3.5 py-1.5 text-[11px] font-bold transition ${picked ? "bg-[var(--owner-accent,#34d399)] text-zinc-950" : "border border-white/15 bg-[var(--owner-surface,#12141a)] text-zinc-300 hover:border-white/30"}`}
                               >
                                 {EXTENDED_ROLE_LABELS[r]}
                               </button>
@@ -2751,8 +2868,8 @@ export default function AdminPage() {
                       <span>{r.employeeCode} ({r.username}) — {r.status}</span>
                       {r.status === "pending" && isGM && (
                         <div className="flex gap-2">
-                          <input type="password" value={resetPasswordsMap[r.id] || ""} onChange={(e) => setResetPasswordsMap((prev) => ({ ...prev, [r.id]: e.target.value }))} placeholder="باسورد جديد" className="rounded-lg border border-white/15 bg-[var(--owner-surface,#12141a)] px-3 py-1.5 text-white" />
-                          <button type="button" onClick={() => handleResolveReset(r.id)} className="rounded-lg bg-emerald-500 px-3 py-1.5 font-black text-zinc-950">تعيين</button>
+                          <PasswordInput value={resetPasswordsMap[r.id] || ""} onChange={(e) => setResetPasswordsMap((prev) => ({ ...prev, [r.id]: e.target.value }))} placeholder="باسورد جديد" wrapperClassName="relative w-36" className="w-full rounded-lg border border-white/15 bg-[var(--owner-surface,#12141a)] px-3 py-1.5 text-white" />
+                          <button type="button" onClick={() => handleResolveReset(r.id)} className="rounded-lg bg-[var(--owner-accent,#34d399)] px-3 py-1.5 font-black text-zinc-950">تعيين</button>
                           <button type="button" onClick={() => handleRejectReset(r.id)} className="rounded-lg border border-rose-500/35 px-3 py-1.5 text-rose-300">رفض</button>
                         </div>
                       )}

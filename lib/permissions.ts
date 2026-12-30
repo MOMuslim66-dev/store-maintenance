@@ -87,12 +87,6 @@ export const ROLE_PERMISSIONS: Record<ExtendedRoleKey, PermissionKey[]> = {
     "publish_branding",
     "approve_inventory_sheets",
   ],
-  designer: [
-    "view_admin",
-    "manage_design",
-    "edit_branding_draft",
-    "publish_branding",
-  ],
   custom: ["view_admin"],
 };
 
@@ -105,7 +99,6 @@ export function normalizeToSixRoles(role?: string | null): ExtendedRoleKey {
   if (mapped === "warehouse_keeper") return "warehouse_keeper";
   if (mapped === "website_coordinator") return "website_coordinator";
   if (mapped === "sales") return "sales";
-  if (mapped === "designer") return "designer";
   return "custom";
 }
 

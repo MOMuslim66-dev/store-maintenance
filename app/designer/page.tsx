@@ -1,7 +1,7 @@
-import DesignerStudio from "@/components/DesignerStudio";
+import { redirect } from "next/navigation";
 
-// لوحة المصمم لها صفحة مباشرة /designer، وبتحقق من الصلاحية داخل DesignerStudio
-// (canAccessDesignStudio) بشكل مستقل عن لوحة الإدارة /admin.
+// لم يعد للمصمم تسجيل دخول أو رابط مستقل: استوديو التصميم أصبح داخل لوحة الإدارة
+// (/admin ← تبويب «استوديو التصميم»). أي دخول قديم لـ /designer يُحوَّل تلقائيًا للوحة الإدارة.
 export default function DesignerPage() {
-  return <DesignerStudio />;
+  redirect("/admin");
 }

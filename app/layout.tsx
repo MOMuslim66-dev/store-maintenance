@@ -13,6 +13,7 @@ import {
 } from "next/font/google";
 import "./globals.css";
 import OwnerCreditBar from "@/components/owner/OwnerCreditBar";
+import SystemGuards from "@/components/owner/SystemGuards";
 import { DesignProvider } from "@/lib/DesignContext";
 
 const cairo = Cairo({
@@ -99,7 +100,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col bg-[#0b0c10] text-zinc-100">
         <DesignProvider>
           <OwnerCreditBar slot="top" />
-          {children}
+          <SystemGuards>{children}</SystemGuards>
           <OwnerCreditBar slot="bottom" />
         </DesignProvider>
       </body>
