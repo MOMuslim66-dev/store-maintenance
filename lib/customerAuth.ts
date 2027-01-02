@@ -60,6 +60,7 @@ const CUSTOMERS_KEY = "bebo_masr_customers_v1";
 const SESSION_KEY = "bebo_masr_customer_session_v1";
 const REVIEWS_KEY = "bebo_masr_customer_reviews_v1";
 const RESET_KEY = "bebo_masr_customer_reset_requests_v1";
+const GUEST_FAVORITES_KEY = "bebo_masr_guest_favorites_v1";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_PATTERN = /^[0-9+\-\s]{7,20}$/;
@@ -294,8 +295,41 @@ export function changeCustomerPassword(
 
 // ---------- المفضلة ----------
 
+export function getGuestFavoriteIds(): number[] {
+  const list = readJson<unknown>(GUEST_FAVORITES_KEY, []);
+  if (!Array.isArray(list)) return [];
+  return list.filter((id): id is number => typeof id === "number" && Number.isFinite(id));
+}
+
+export function toggleGuestFavorite(productId: number): { added: boolean; ids: number[] } {
+  const cleanId = Number(productId);
+  if (!Number.isFinite(cleanId)) return { added: false, ids: getGuestFavoriteIds() };
+  const current = getGuestFavoriteIds();
+  const exists = current.includes(cleanId);
+  const ids = exists ? current.filter((id) => id !== cleanId) : [cleanId, ...current];
+  writeJson(GUEST_FAVORITES_KEY, ids, "customer-session-updated");
+  return { added: !exists, ids };
+}
+
+export function mergeGuestFavoritesToCustomer(customerId: string): number[] {
+  const guest = getGuestFavoriteIds();
+  if (guest.length === 0) return getFavoriteIds(customerId);
+  const customers = getCustomers();
+  const target = customers.find((c) => c.id === customerId);
+  if (!target) return [];
+  const current = Array.isArray(target.favorites) ? target.favorites : [];
+  const merged = Array.from(new Set([...guest, ...current])).filter(
+    (id) => typeof id === "number" && Number.isFinite(id)
+  );
+  saveCustomers(
+    customers.map((c) => (c.id === customerId ? { ...c, favorites: merged } : c))
+  );
+  writeJson(GUEST_FAVORITES_KEY, [], "customer-session-updated");
+  return merged;
+}
+
 export function getFavoriteIds(customerId: string | null): number[] {
-  if (!customerId) return [];
+  if (!customerId) return getGuestFavoriteIds();
   const customer = getCustomers().find((c) => c.id === customerId);
   if (!customer || !Array.isArray(customer.favorites)) return [];
   return customer.favorites.filter((id) => typeof id === "number" && Number.isFinite(id));

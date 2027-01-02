@@ -158,8 +158,9 @@ function normalizePhoneDigits(phone: string): string {
 function samePhone(a: string, b: string): boolean {
   const da = normalizePhoneDigits(a);
   const db = normalizePhoneDigits(b);
-  if (!da || !db) return false;
-  return da === db || da.endsWith(db) || db.endsWith(da);
+  if (da.length < 8 || db.length < 8) return false;
+  if (da === db) return true;
+  return da.slice(-10) === db.slice(-10);
 }
 
 /** ربط الطلبات القديمة (اللي اتعملت كزائر) بحساب العميل لما يسجل الدخول بنفس رقم الهاتف. */

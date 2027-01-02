@@ -7,12 +7,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Product,
+  StoreCategoryNode,
   deleteCategory,
   deleteProduct,
   getCategories,
+  getCategoryTree,
   getProducts,
   renameCategory,
   saveCategories,
+  saveCategoryTree,
   upsertProduct,
 } from "@/lib/storeStorage";
 import { getAccessoriesInventory } from "@/lib/staffSystem";
@@ -28,6 +31,7 @@ interface FormState {
   name: string;
   price: string;
   category: string;
+  subcategory: string;
   images: string[];
   videoUrl: string;
 }
@@ -37,14 +41,17 @@ const EMPTY_FORM: FormState = {
   name: "",
   price: "",
   category: "",
+  subcategory: "",
   images: [],
   videoUrl: "",
 };
 
 export default function DesignerProducts() {
   const [categories, setCategoriesState] = useState<string[]>([]);
+  const [categoryTree, setCategoryTree] = useState<StoreCategoryNode[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [newCategory, setNewCategory] = useState("");
+  const [subInputs, setSubInputs] = useState<Record<string, string>>({});
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [imageUrlInput, setImageUrlInput] = useState("");
   const [videoBusy, setVideoBusy] = useState(false);
@@ -55,6 +62,7 @@ export default function DesignerProducts() {
 
   const reload = () => {
     setCategoriesState(getCategories());
+    setCategoryTree(getCategoryTree());
     setProducts(getProducts());
   };
 
@@ -100,6 +108,48 @@ export default function DesignerProducts() {
     flash("تم تعديل اسم القسم.");
   };
 
+  const addSubcategory = (parentName: string) => {
+    const sub = (subInputs[parentName] || "").trim();
+    if (!sub) return;
+    const nextTree = categoryTree.map((n) =>
+      n.name === parentName
+        ? { ...n, subcategories: n.subcategories.includes(sub) ? n.subcategories : [...n.subcategories, sub] }
+        : n
+    );
+    saveCategoryTree(nextTree);
+    setSubInputs((prev) => ({ ...prev, [parentName]: "" }));
+    reload();
+    flash("تمت إضافة القسم الفرعي.");
+  };
+
+  const renameSubcategory = (parentName: string, oldSub: string) => {
+    const next = window.prompt("الاسم الجديد للماركة / القسم الفرعي:", oldSub);
+    if (!next || !next.trim() || next.trim() === oldSub) return;
+    const cleanNext = next.trim();
+    const nextTree = categoryTree.map((n) =>
+      n.name === parentName
+        ? {
+            ...n,
+            subcategories: n.subcategories.map((s) => (s === oldSub ? cleanNext : s)),
+          }
+        : n
+    );
+    saveCategoryTree(nextTree);
+    reload();
+    flash("تم تعديل اسم القسم الفرعي.");
+  };
+
+  const removeSubcategory = (parentName: string, subName: string) => {
+    const nextTree = categoryTree.map((n) =>
+      n.name === parentName
+        ? { ...n, subcategories: n.subcategories.filter((s) => s !== subName) }
+        : n
+    );
+    saveCategoryTree(nextTree);
+    reload();
+    flash("تم حذف القسم الفرعي.");
+  };
+
   const startEdit = (p: Product) => {
     const gallery =
       Array.isArray(p.images) && p.images.length > 0
@@ -112,6 +162,7 @@ export default function DesignerProducts() {
       name: p.name,
       price: String(p.price),
       category: p.category,
+      subcategory: p.subcategory || "",
       images: gallery,
       videoUrl: p.videoUrl || "",
     });
@@ -133,12 +184,15 @@ export default function DesignerProducts() {
       name,
       price,
       category: form.category,
+      subcategory: form.subcategory.trim() || undefined,
       image: images[0] || "",
       images,
       videoUrl: form.videoUrl.trim() && isSafeMediaUrl(form.videoUrl.trim()) ? form.videoUrl.trim() : undefined,
-      quantity: existing?.quantity ?? 0,
+      quantity: existing ? existing.quantity : undefined,
       minStock: existing?.minStock,
       wholesalePrice: existing?.wholesalePrice,
+      discountPercent: existing?.discountPercent,
+      discountPrice: existing?.discountPrice,
       branchId: existing?.branchId ?? "ALL",
     });
     setForm(EMPTY_FORM);
@@ -234,18 +288,48 @@ export default function DesignerProducts() {
       )}
 
       <div className={CARD}>
-        <h2 className="text-base font-extrabold text-white">الأقسام</h2>
-        <div className="flex flex-wrap gap-2">
-          {categories.map((c) => (
-            <span key={c} className="flex items-center gap-2 rounded-full border border-white/15 bg-[#0b0c10] px-3 py-1.5 text-xs text-white">
-              {c}
-              <button type="button" onClick={() => renameCategoryHandler(c)} className="text-zinc-400 hover:text-white" title="تعديل الاسم">✎</button>
-              <button type="button" onClick={() => removeCategory(c)} className="text-rose-400 hover:text-rose-300" title="حذف">✕</button>
-            </span>
+        <h2 className="text-base font-extrabold text-white">الأقسام ومتفرعاتها</h2>
+        <div className="space-y-2.5">
+          {categoryTree.map((node) => (
+            <div key={node.name} className="rounded-xl border border-white/10 bg-[#0b0c10] p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-white">{node.name}</span>
+                <div className="flex items-center gap-2 text-xs">
+                  <button type="button" onClick={() => renameCategoryHandler(node.name)} className="text-zinc-400 hover:text-white" title="تعديل الاسم">✎</button>
+                  <button type="button" onClick={() => removeCategory(node.name)} className="text-rose-400 hover:text-rose-300" title="حذف">✕</button>
+                </div>
+              </div>
+              {node.subcategories.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {node.subcategories.map((sub) => (
+                    <span key={sub} className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] text-zinc-200">
+                      {sub}
+                      <button type="button" onClick={() => renameSubcategory(node.name, sub)} className="text-zinc-400 hover:text-white" title="تعديل الفرعي">✎</button>
+                      <button type="button" onClick={() => removeSubcategory(node.name, sub)} className="text-rose-400 hover:text-rose-300" title="حذف الفرعي">✕</button>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              <div className="flex gap-2">
+                <input
+                  value={subInputs[node.name] || ""}
+                  onChange={(e) => setSubInputs((prev) => ({ ...prev, [node.name]: e.target.value }))}
+                  placeholder={`قسم فرعي داخل ${node.name}...`}
+                  className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-xs text-white outline-none focus:border-emerald-400/50"
+                />
+                <button
+                  type="button"
+                  onClick={() => addSubcategory(node.name)}
+                  className="shrink-0 rounded-lg border border-white/15 px-3 py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10"
+                >
+                  + فرعي
+                </button>
+              </div>
+            </div>
           ))}
         </div>
         <div className="flex gap-2">
-          <input value={newCategory} onChange={(e) => setNewCategory(e.target.value)} placeholder="اسم قسم جديد" className={FIELD} />
+          <input value={newCategory} onChange={(e) => setNewCategory(e.target.value)} placeholder="اسم قسم رئيسي جديد" className={FIELD} />
           <button type="button" onClick={addCategory} className="shrink-0 rounded-xl bg-white px-4 py-2 text-xs font-black text-zinc-950">إضافة قسم</button>
         </div>
       </div>
@@ -274,11 +358,23 @@ export default function DesignerProducts() {
             <input type="number" min={0} value={form.price} onChange={(e) => setForm((f) => ({ ...f, price: e.target.value }))} className={FIELD} />
           </label>
           <label className="text-xs text-zinc-400">القسم
-            <select value={form.category} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))} className={FIELD}>
+            <select value={form.category} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value, subcategory: "" }))} className={FIELD}>
               <option value="">اختر قسمًا</option>
               {categories.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           </label>
+          {(() => {
+            const subs = categoryTree.find((n) => n.name === form.category)?.subcategories ?? [];
+            if (subs.length === 0) return null;
+            return (
+              <label className="text-xs text-zinc-400">القسم الفرعي (اختياري)
+                <select value={form.subcategory} onChange={(e) => setForm((f) => ({ ...f, subcategory: e.target.value }))} className={FIELD}>
+                  <option value="">بدون قسم فرعي</option>
+                  {subs.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </label>
+            );
+          })()}
         </div>
 
         {/* صور المنتج المتعددة */}

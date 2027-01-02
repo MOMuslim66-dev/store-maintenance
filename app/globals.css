@@ -35,3 +35,130 @@ body {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
 }
+
+/* حركات شريط التنبيهات في المتجر ولوحة المصمم */
+@keyframes bebo-marquee-rtl {
+  0% { transform: translate3d(0, 0, 0); }
+  100% { transform: translate3d(-50%, 0, 0); }
+}
+
+@keyframes bebo-marquee-ltr {
+  0% { transform: translate3d(-50%, 0, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+
+@keyframes bebo-announcement-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(0.97); }
+}
+
+@keyframes bebo-announcement-fade {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+@keyframes bebo-announcement-slide {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(-28px); }
+}
+
+@keyframes bebo-announcement-blink {
+  0%, 100% { filter: hue-rotate(0deg) saturate(1.15) brightness(1); }
+  50% { filter: hue-rotate(140deg) saturate(1.45) brightness(1.35); }
+}
+
+@keyframes bebo-gradient-shift {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+/* مسار الماركي */
+.bebo-ann-marquee-rtl,
+.bebo-ann-marquee-ltr {
+  display: flex;
+  direction: ltr;
+  width: max-content;
+  min-width: 200%;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  will-change: transform;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.bebo-ann-marquee-rtl {
+  animation-name: bebo-marquee-rtl;
+}
+
+.bebo-ann-marquee-ltr {
+  animation-name: bebo-marquee-ltr;
+}
+
+.bebo-ann-marquee-rtl > .bebo-ann-copy,
+.bebo-ann-marquee-ltr > .bebo-ann-copy {
+  flex: 1 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45em;
+  padding-inline: 0.75em;
+  white-space: nowrap;
+}
+
+.bebo-ann-copy > span {
+  display: inline-block;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.bebo-ann-sep {
+  opacity: 0.7;
+}
+
+/* تدرج لون النص المتحرك */
+.bebo-ann-text-gradient {
+  display: inline-block;
+  background-size: 300% 300%;
+  background-repeat: repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  animation-name: bebo-gradient-shift;
+  animation-duration: var(--ann-grad-dur, 6s);
+  animation-timing-function: ease;
+  animation-iteration-count: infinite;
+}
+
+.bebo-ann-blink {
+  display: inline-block;
+  animation-name: bebo-announcement-blink;
+  animation-duration: 2.4s;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.bebo-ann-text-gradient.bebo-ann-blink {
+  animation-name: bebo-gradient-shift, bebo-announcement-blink;
+  animation-duration: var(--ann-grad-dur, 6s), 2.4s;
+  animation-timing-function: ease, ease-in-out;
+  animation-iteration-count: infinite, infinite;
+}
+
+.bebo-ann-pause-on-hover:hover .bebo-ann-animated,
+.bebo-ann-pause-on-hover:hover.bebo-ann-animated,
+.bebo-ann-pause-on-hover:hover .bebo-ann-text-gradient,
+.bebo-ann-pause-on-hover:hover .bebo-ann-blink {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bebo-ann-animated,
+  .bebo-ann-text-gradient,
+  .bebo-ann-blink,
+  .bebo-ann-marquee-rtl,
+  .bebo-ann-marquee-ltr {
+    animation: none !important;
+  }
+}

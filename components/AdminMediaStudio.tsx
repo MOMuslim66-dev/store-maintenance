@@ -9,6 +9,11 @@ import {
   saveAnnouncementConfig,
   saveIntroConfig,
 } from "@/lib/storeStorage";
+import {
+  DESIGNER_CONFIG_KEY,
+  type DesignerTheme,
+  trySaveDesignerConfig,
+} from "@/lib/designerConfig";
 const DESIGN_EXT_KEY = "bebo_masr_design_studio_v1";
 const DESIGN_EXT_EVENT = "design-ext-updated";
 
@@ -136,14 +141,31 @@ export default function AdminMediaStudio() {
 
       // دمج اللوجو مع باقي إعدادات تصميم المتجر دون المساس بها،
       // وبعيدًا تمامًا عن مفاتيح صاحب المشروع (bebo_owner_*).
+      const hasLogo = Boolean(cleanLogo);
       const stored = JSON.parse(
         window.localStorage.getItem(DESIGN_EXT_KEY) || "{}"
       ) as Record<string, unknown>;
       window.localStorage.setItem(
         DESIGN_EXT_KEY,
-        JSON.stringify({ ...stored, logoUrl: cleanLogo })
+        JSON.stringify({
+          ...stored,
+          logoUrl: cleanLogo,
+          useLogoInsteadOfName: hasLogo,
+        })
       );
       window.dispatchEvent(new Event(DESIGN_EXT_EVENT));
+
+      // مزامنة اللوجو مع إعدادات استوديو التصميم الحديث حتى تظهر في الصفحة الرئيسية
+      // وفي /store وفي المعاينة الحية دون الحاجة لإعادة رفعه من مكانين.
+      if (window.localStorage.getItem(DESIGNER_CONFIG_KEY)) {
+        trySaveDesignerConfig({
+          theme: {
+            logoUrl: cleanLogo,
+            useLogoInsteadOfName: hasLogo,
+            headerBrandMode: hasLogo ? "logo" : "text",
+          } as DesignerTheme,
+        });
+      }
     } catch {
       setSavedNotice("تعذر الحفظ بسبب مساحة التخزين.");
       return;

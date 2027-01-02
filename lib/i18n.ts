@@ -156,6 +156,9 @@ const EN: Dict = {
   accountResetSubmit: "Send Reset Request",
   accountResetDoneText: "Reset request sent. We will contact you.",
   accountWelcomePrefix: "Welcome",
+  seoTitle: "BEBO MASR | Store & Service Center",
+  seoDescription: "Mobile spare parts, accessories store, and repair ticket tracking - BEBO MASR",
+  seoKeywords: "BEBO MASR, mobile spare parts, screens, batteries, accessories, phone repair, repair tracking",
 
   languageLabel: "Language",
   tabOrders: "My Orders",
@@ -287,6 +290,9 @@ const FR: Dict = {
   accountResetSubmit: "Envoyer la demande",
   accountResetDoneText: "Demande envoyée. Nous vous contacterons.",
   accountWelcomePrefix: "Bienvenue",
+  seoTitle: "BEBO MASR | Boutique et centre de réparation",
+  seoDescription: "Boutique de pièces détachées, accessoires mobiles et suivi de réparation - BEBO MASR",
+  seoKeywords: "BEBO MASR, pièces détachées mobile, écrans, batteries, accessoires, réparation téléphone",
 
   languageLabel: "Langue",
   tabOrders: "Mes commandes",
@@ -418,6 +424,9 @@ const DE: Dict = {
   accountResetSubmit: "Anfrage senden",
   accountResetDoneText: "Anfrage gesendet. Wir melden uns bei Ihnen.",
   accountWelcomePrefix: "Willkommen",
+  seoTitle: "BEBO MASR | Shop & Servicecenter",
+  seoDescription: "Shop für Handy-Ersatzteile, Zubehör und Reparaturverfolgung - BEBO MASR",
+  seoKeywords: "BEBO MASR, Handy Ersatzteile, Displays, Akkus, Zubehör, Handy Reparatur",
 
   languageLabel: "Sprache",
   tabOrders: "Meine Bestellungen",
@@ -549,6 +558,9 @@ const ES: Dict = {
   accountResetSubmit: "Enviar solicitud",
   accountResetDoneText: "Solicitud enviada. Nos pondremos en contacto contigo.",
   accountWelcomePrefix: "Hola",
+  seoTitle: "BEBO MASR | Tienda y centro de reparación",
+  seoDescription: "Tienda de repuestos, accesorios móviles y seguimiento de reparación - BEBO MASR",
+  seoKeywords: "BEBO MASR, repuestos móviles, pantallas, baterías, accesorios, reparación de teléfonos",
 
   languageLabel: "Idioma",
   tabOrders: "Mis pedidos",
@@ -680,6 +692,9 @@ const TR: Dict = {
   accountResetSubmit: "Sıfırlama Talebi Gönder",
   accountResetDoneText: "Talep gönderildi. Sizinle iletişime geçeceğiz.",
   accountWelcomePrefix: "Hoş geldiniz",
+  seoTitle: "BEBO MASR | Mağaza ve Servis Merkezi",
+  seoDescription: "Telefon yedek parçaları, aksesuar mağazası ve tamir takibi - BEBO MASR",
+  seoKeywords: "BEBO MASR, telefon yedek parça, ekran, batarya, aksesuar, telefon tamiri",
 
   languageLabel: "Dil",
   tabOrders: "Siparişlerim",

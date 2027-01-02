@@ -12,6 +12,7 @@ import {
   getProductReviews,
   loginCustomer,
   logoutCustomer,
+  mergeGuestFavoritesToCustomer,
   registerCustomer,
   requestCustomerReset,
   toggleFavorite,
@@ -28,6 +29,13 @@ import {
   linkGuestOrdersToCustomer,
 } from "@/lib/ordersStorage";
 import { Language, getLanguageDir } from "@/lib/i18n";
+import {
+  getLoyaltyConfig,
+  getLoyaltyMembers,
+  getShipments,
+  tierForLifetimePoints,
+  type Shipment,
+} from "@/lib/owner/saasGrowth";
 
 // ألوان اللوحة تُمرَّر من استوديو التصميم عبر متغيرات CSS (مع قيم افتراضية).
 const FIELD =
@@ -120,7 +128,31 @@ const EXTRA_LABELS: Record<
   passwordMismatch: { ar: "تأكيد كلمة السر غير مطابق.", en: "Password confirmation does not match.", fr: "La confirmation ne correspond pas.", de: "Die Passwortbestätigung stimmt nicht überein.", es: "La confirmación no coincide.", tr: "Şifre onayı eşleşmiyor." },
   loginToSeeOrders: { ar: "سجّل الدخول لعرض طلباتك السابقة.", en: "Sign in to view your orders.", fr: "Connectez-vous pour voir vos commandes.", de: "Melden Sie sich an, um Ihre Bestellungen zu sehen.", es: "Inicia sesión para ver tus pedidos.", tr: "Siparişlerinizi görmek için giriş yapın." },
   accountInfo: { ar: "بيانات الحساب", en: "Account info", fr: "Infos du compte", de: "Kontoinformationen", es: "Datos de la cuenta", tr: "Hesap bilgileri" },
+  pointsBalance: { ar: "رصيد نقاط الولاء", en: "Loyalty points balance", fr: "Solde de points de fidélité", de: "Treuepunkte-Guthaben", es: "Saldo de puntos de fidelidad", tr: "Sadakat puan bakiyesi" },
+  pointsUnit: { ar: "نقطة", en: "pts", fr: "pts", de: "Pkt.", es: "pts", tr: "puan" },
+  tierLabel: { ar: "المستوى", en: "Tier", fr: "Niveau", de: "Stufe", es: "Nivel", tr: "Seviye" },
+  shipments: { ar: "شحناتي", en: "My shipments", fr: "Mes expéditions", de: "Meine Sendungen", es: "Mis envíos", tr: "Kargolarım" },
+  trackingNo: { ar: "رقم التتبع (AWB)", en: "Tracking No. (AWB)", fr: "N° de suivi (AWB)", de: "Sendungsnr. (AWB)", es: "N.º de seguimiento (AWB)", tr: "Takip No (AWB)" },
+  carrier: { ar: "شركة الشحن", en: "Carrier", fr: "Transporteur", de: "Versanddienst", es: "Transportista", tr: "Kargo firması" },
+  noShipments: { ar: "لا توجد شحنات مسجلة لطلباتك بعد.", en: "No shipments recorded for your orders yet.", fr: "Aucune expédition enregistrée pour vos commandes.", de: "Noch keine Sendungen für Ihre Bestellungen erfasst.", es: "Aún no hay envíos registrados para tus pedidos.", tr: "Siparişleriniz için henüz kargo kaydı yok." },
+  shipmentCreated: { ar: "تم الإنشاء", en: "Created", fr: "Créée", de: "Erstellt", es: "Creado", tr: "Oluşturuldu" },
+  shipmentPickedUp: { ar: "تم الاستلام", en: "Picked up", fr: "Collectée", de: "Abgeholt", es: "Recogido", tr: "Teslim alındı" },
+  shipmentInTransit: { ar: "قيد التوصيل", en: "In transit", fr: "En transit", de: "Unterwegs", es: "En tránsito", tr: "Yolda" },
+  shipmentDelivered: { ar: "تم التسليم", en: "Delivered", fr: "Livrée", de: "Zugestellt", es: "Entregado", tr: "Teslim edildi" },
+  shipmentReturned: { ar: "مرتجعة", en: "Returned", fr: "Retournée", de: "Zurückgesandt", es: "Devuelto", tr: "İade edildi" },
+  latestUpdate: { ar: "آخر تحديث", en: "Latest update", fr: "Dernière mise à jour", de: "Letzte Aktualisierung", es: "Última actualización", tr: "Son güncelleme" },
 };
+
+function shipmentStatusLabel(status: Shipment["status"], lang: Language): string {
+  const map: Record<Shipment["status"], string> = {
+    created: "shipmentCreated",
+    picked_up: "shipmentPickedUp",
+    in_transit: "shipmentInTransit",
+    delivered: "shipmentDelivered",
+    returned: "shipmentReturned",
+  };
+  return label(map[status], lang);
+}
 
 function label(key: string, lang: Language, fallback = ""): string {
   return EXTRA_LABELS[key]?.[lang] || EXTRA_LABELS[key]?.ar || fallback || key;
@@ -153,6 +185,7 @@ export function CustomerPanel({
   onClose,
   onCustomerChange,
   onSelectProduct,
+  onAddToCart,
   lang = "ar",
   theme,
 }: {
@@ -161,6 +194,7 @@ export function CustomerPanel({
   onClose: () => void;
   onCustomerChange?: (customer: Customer | null) => void;
   onSelectProduct?: (product: Product) => void;
+  onAddToCart?: (product: Product) => void;
   lang?: Language;
   theme?: CustomerPanelTheme;
 }) {
@@ -176,6 +210,14 @@ export function CustomerPanel({
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [favorites, setFavorites] = useState<number[]>([]);
   const [orders, setOrders] = useState<StoreOrder[]>([]);
+  // (15) رصيد نقاط الولاء و(16) شحنات العميل — للعرض فقط من بيانات المتجر.
+  const [loyalty, setLoyalty] = useState<{ enabled: boolean; points: number; tierName: string; tierColor: string }>({
+    enabled: false,
+    points: 0,
+    tierName: "",
+    tierColor: "#a1a1aa",
+  });
+  const [shipments, setShipments] = useState<Shipment[]>([]);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
 
@@ -202,13 +244,30 @@ export function CustomerPanel({
     setOrders(getOrdersByCustomer(customerId));
   };
 
+  const loadLoyaltyAndShipments = (customerId: string | null) => {
+    const cfg = getLoyaltyConfig();
+    const member = customerId ? getLoyaltyMembers().find((m) => m.customerId === customerId) : undefined;
+    const tier = tierForLifetimePoints(member?.lifetimePoints || 0);
+    setLoyalty({
+      enabled: cfg.enabled,
+      points: cfg.enabled ? member?.points || 0 : 0,
+      tierName: tier.name,
+      tierColor: tier.color,
+    });
+    setShipments(getShipments());
+  };
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const current = getCurrentCustomer();
-      if (current) linkGuestOrdersToCustomer(current);
+      if (current) {
+        linkGuestOrdersToCustomer(current);
+        mergeGuestFavoritesToCustomer(current.id);
+      }
       setCustomer(current);
       setFavorites(getFavoriteIds(current?.id ?? null));
       loadOrders(current?.id ?? null);
+      loadLoyaltyAndShipments(current?.id ?? null);
       if (current) {
         setEditName(current.name);
         setEditPhone(current.phone);
@@ -221,7 +280,14 @@ export function CustomerPanel({
       const current = getCurrentCustomer();
       loadOrders(current?.id ?? null);
     };
+    const onData = () => {
+      const current = getCurrentCustomer();
+      loadLoyaltyAndShipments(current?.id ?? null);
+      loadOrders(current?.id ?? null);
+    };
     window.addEventListener(ORDERS_UPDATED_EVENT, onOrders);
+    window.addEventListener("owner-saas-updated", onData);
+    window.addEventListener("storage", onData);
 
     // إغلاق بزر Escape
     const onKey = (e: KeyboardEvent) => {
@@ -232,15 +298,21 @@ export function CustomerPanel({
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener(ORDERS_UPDATED_EVENT, onOrders);
+      window.removeEventListener("owner-saas-updated", onData);
+      window.removeEventListener("storage", onData);
       window.removeEventListener("keydown", onKey);
     };
   }, []);
 
   const syncCustomer = (next: Customer | null) => {
-    if (next) linkGuestOrdersToCustomer(next);
+    if (next) {
+      linkGuestOrdersToCustomer(next);
+      mergeGuestFavoritesToCustomer(next.id);
+    }
     setCustomer(next);
     setFavorites(getFavoriteIds(next?.id ?? null));
     loadOrders(next?.id ?? null);
+    loadLoyaltyAndShipments(next?.id ?? null);
     if (next) {
       setEditName(next.name);
       setEditPhone(next.phone);
@@ -355,6 +427,63 @@ export function CustomerPanel({
   const favoriteProducts = useMemo(
     () => products.filter((p) => favorites.includes(p.id)),
     [products, favorites]
+  );
+
+  const shipmentsForOrder = (order: StoreOrder) =>
+    shipments.filter((s) => s.orderId === order.id || s.orderId === order.orderNumber);
+  const linkedShipmentIds = new Set(orders.flatMap((o) => shipmentsForOrder(o).map((s) => s.id)));
+  const otherShipments = shipments.filter(
+    (s) =>
+      !linkedShipmentIds.has(s.id) &&
+      customer &&
+      s.customerName.trim() !== "" &&
+      s.customerName.trim() === customer.name.trim()
+  );
+
+  const renderShipmentCard = (sh: Shipment) => (
+    <div
+      key={sh.id}
+      className="space-y-2 rounded-xl border border-sky-400/25 bg-sky-500/[0.06] p-3 text-[11px]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-bold text-sky-200">{sh.carrierName}</span>
+        <span className="rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+          {shipmentStatusLabel(sh.status, lang)}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <p className="text-zinc-500">{label("trackingNo", lang)}</p>
+          <p className="font-mono font-bold text-zinc-100" dir="ltr">
+            {sh.awb}
+          </p>
+        </div>
+        <div>
+          <p className="text-zinc-500">{label("carrier", lang)}</p>
+          <p className="font-semibold text-zinc-200">{sh.carrierName}</p>
+        </div>
+      </div>
+      {sh.trackingEvents.length > 0 && (
+        <div className="border-t border-white/10 pt-2">
+          <p className="text-zinc-400">
+            {label("latestUpdate", lang)}:{" "}
+            <span className="font-semibold text-zinc-100">
+              {sh.trackingEvents[sh.trackingEvents.length - 1].label}
+            </span>
+          </p>
+          <ul className="mt-1 space-y-0.5">
+            {sh.trackingEvents
+              .slice(-3)
+              .reverse()
+              .map((ev, idx) => (
+                <li key={`${sh.id}-ev-${idx}`} className="text-zinc-500">
+                  • {ev.label} — {ev.location}
+                </li>
+              ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 
   const title =
@@ -588,13 +717,25 @@ export function CustomerPanel({
                               {getEffectiveProductPrice(p)} {texts.priceCurrency}
                             </span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveFavorite(p.id)}
-                            className="shrink-0 rounded-full border border-rose-500/35 px-3 py-1 font-bold text-rose-300 transition hover:bg-rose-500/10"
-                          >
-                            {texts.removeLabel}
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {onAddToCart ? (
+                              <button
+                                type="button"
+                                onClick={() => onAddToCart(p)}
+                                disabled={typeof p.quantity === "number" && p.quantity <= 0}
+                                className="rounded-full border border-emerald-500/35 px-2.5 py-1 font-bold text-emerald-300 transition hover:bg-emerald-500/10 disabled:opacity-40"
+                              >
+                                {texts.addToCartLabel}
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveFavorite(p.id)}
+                              className="rounded-full border border-rose-500/35 px-3 py-1 font-bold text-rose-300 transition hover:bg-rose-500/10"
+                            >
+                              {texts.removeLabel}
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -606,6 +747,20 @@ export function CustomerPanel({
               {tab === "orders" && (
                 <section className="space-y-3">
                   <h3 className="text-sm font-extrabold text-white">{label("orders", lang)}</h3>
+                  {loyalty.enabled && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-500/[0.07] px-3.5 py-2.5 text-[11px]">
+                      <span className="text-zinc-400">{label("pointsBalance", lang)}</span>
+                      <span className="font-bold text-zinc-200">
+                        <span className="font-mono text-sm font-black text-emerald-300">
+                          {loyalty.points}
+                        </span>{" "}
+                        {label("pointsUnit", lang)}
+                        <span className="mx-1.5 text-zinc-600">•</span>
+                        <span className="text-zinc-400">{label("tierLabel", lang)}: </span>
+                        <span style={{ color: loyalty.tierColor }}>{loyalty.tierName}</span>
+                      </span>
+                    </div>
+                  )}
                   {orders.length === 0 ? (
                     <p className="rounded-xl border border-white/10 bg-white/[0.03] p-4 text-xs text-zinc-400">
                       {label("ordersEmpty", lang)}
@@ -672,6 +827,12 @@ export function CustomerPanel({
                             ))}
                           </ul>
 
+                          {shipmentsForOrder(order).length > 0 && (
+                            <div className="space-y-2 border-t border-white/10 pt-3">
+                              {shipmentsForOrder(order).map(renderShipmentCard)}
+                            </div>
+                          )}
+
                           <div className="flex items-center justify-between border-t border-white/10 pt-3 text-sm font-extrabold text-white">
                             <span>{label("total", lang)}</span>
                             <span>
@@ -680,6 +841,13 @@ export function CustomerPanel({
                           </div>
                         </article>
                       ))}
+                    </div>
+                  )}
+
+                  {otherShipments.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-extrabold text-white">{label("shipments", lang)}</h3>
+                      {otherShipments.map(renderShipmentCard)}
                     </div>
                   )}
                 </section>

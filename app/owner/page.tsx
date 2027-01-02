@@ -8,6 +8,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { readImageFile } from "@/lib/mediaInput";
 import OwnerArchitecturePanels from "@/components/owner/OwnerArchitecturePanels";
+import OwnerSaasPanels from "@/components/owner/OwnerSaasPanels";
 import {
   changeOwnerCredentials,
   getOwnerCredentialsInfo,
@@ -121,7 +122,7 @@ export default function OwnerPage() {
 
   // لوحة المالك مخصصة لإدارة المنصة والحوكمة فقط (لا تشغيل يومي هنا).
   // التشغيل اليومي (نبض/خزنة/مخزون/CRM/أدوات) انتقل إلى /admin ← «التشغيل اليومي» (للمدير العام).
-  const [tab, setTab] = useState<"appearance" | "arch">("appearance");
+  const [tab, setTab] = useState<"appearance" | "arch" | "saas">("appearance");
   const [subTab, setSubTab] = useState<AppearanceTab>("bar");
 
   const refreshCredInfo = () => {
@@ -398,6 +399,7 @@ export default function OwnerPage() {
             {(
               [
                 ["appearance", "المظهر والدخول", "📌"],
+                ["saas", "منصة SaaS", "🚀"],
                 ["arch", "المنصة والحوكمة", "🛡️"],
               ] as const
             ).map(([key, title, icon]) => (
@@ -930,6 +932,8 @@ export default function OwnerPage() {
             )}
           </div>
         )}
+
+        {tab === "saas" && <OwnerSaasPanels />}
 
         {tab === "arch" && <OwnerArchitecturePanels />}
       </main>

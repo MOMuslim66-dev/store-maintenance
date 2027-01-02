@@ -95,7 +95,9 @@ function sanitizeLinkUrl(value: unknown): string {
   const trimmed = value.trim().slice(0, 300);
   if (!trimmed) return "";
   if (/^(tel:|mailto:|https:\/\/|http:\/\/)/i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) {
+    return trimmed;
+  }
   return "";
 }
 

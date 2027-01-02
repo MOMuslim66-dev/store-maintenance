@@ -19,8 +19,17 @@ export interface IntroConfig {
   showOncePerSession: boolean;
 }
 
-export type AnnouncementPosition = "top" | "bottom";
-export type AnnouncementAnimation = "marquee" | "static" | "pulse" | "blink";
+export type AnnouncementPosition = "top" | "above-header" | "below-header" | "bottom";
+export type AnnouncementAnimation =
+  | "none"
+  | "static"
+  | "marquee"
+  | "marquee-rtl"
+  | "marquee-ltr"
+  | "pulse"
+  | "fade"
+  | "slide"
+  | "blink";
 export type AnnouncementFontFamily =
   | "inherit"
   | "cairo"
@@ -38,11 +47,23 @@ export interface AnnouncementConfig {
   speedSeconds: number;
   bgColor: string;
   textColor: string;
+  /** شفافية شريط التنبيهات (0.2 - 1). */
+  opacity: number;
+  /** لون حدود شريط التنبيهات. */
+  borderColor: string;
+  /** تفعيل الخلفية المتدرجة المتحركة */
+  gradientEnabled: boolean;
+  /** ألوان التدرج (2 إلى 4 ألوان Hex) */
+  gradientColors: string[];
+  /** زاوية التدرج بالدرجات (0 - 360) */
+  gradientAngleDeg: number;
+  /** سرعة حركة التدرج بالثواني */
+  gradientSpeedSec: number;
   /** للتوافق القديم: true تعني تأثير الألوان المتحركة (نفس وضع blink). */
   blinkColors: boolean;
-  /** مكان ظهور شريط التنبيهات: أعلى الصفحة أو ثابت أسفل الشاشة. */
+  /** مكان ظهور شريط التنبيهات: فوق الهيدر / تحت الهيدر / ثابت أسفل الشاشة. */
   position: AnnouncementPosition;
-  /** حركة الشريط: متحرك / ثابت / نبض / متحرك بألوان متغيرة. */
+  /** حركة الشريط: ثابت / متحرك يمين-يسار / يسار-يمين / نبض / تلاشي / انزلاق / ألوان متغيرة. */
   animation: AnnouncementAnimation;
   /** خط نص الشريط ("inherit" = نفس خط الموقع). */
   fontFamily: AnnouncementFontFamily;
@@ -63,6 +84,8 @@ export interface Product {
   quantity?: number;
   minStock?: number;
   category: string;
+  /** القسم الفرعي الاختياري داخل القسم الرئيسي */
+  subcategory?: string;
   /** الصورة الرئيسية (أول صورة في images). */
   image: string;
   /** معرض صور المنتج (متعددة) — يختار المصمم عددها وترتيبها. */
@@ -72,49 +95,40 @@ export interface Product {
   branchId?: string;
 }
 
+export interface StoreCategoryNode {
+  name: string;
+  subcategories: string[];
+}
+
 export const DEFAULT_BG_IMAGE =
   "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1600&q=80";
 
 export const DEFAULT_CATEGORIES = ["إكسسوارات", "شواحن", "سماعات", "قطع غيار"];
 
-export const DEFAULT_PRODUCTS: Product[] = [
-  {
-    id: 1,
-    name: "شاحن سريع 65W GaN",
-    price: 950,
-    wholesalePrice: 780,
-    quantity: 12,
-    minStock: 3,
-    category: "شواحن",
-    image:
-      "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=900&q=80",
-    branchId: "ALL",
-  },
-  {
-    id: 2,
-    name: "سماعة لاسلكية ANC",
-    price: 1650,
-    wholesalePrice: 1350,
-    quantity: 8,
-    minStock: 3,
-    category: "سماعات",
-    image:
-      "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=900&q=80",
-    branchId: "ALL",
-  },
-  {
-    id: 3,
-    name: "كابل Type-C مضفر 2 متر",
-    price: 320,
-    wholesalePrice: 220,
-    quantity: 20,
-    minStock: 5,
-    category: "إكسسوارات",
-    image:
-      "https://images.unsplash.com/photo-1589492477829-5e65395b66cc?auto=format&fit=crop&w=900&q=80",
-    branchId: "ALL",
-  },
+export const DEFAULT_SPARE_PART_BRANDS: string[] = [
+  "Apple / iPhone",
+  "Samsung",
+  "Xiaomi / Redmi / POCO",
+  "Oppo",
+  "Realme",
+  "Vivo",
+  "Huawei",
+  "Honor",
+  "Infinix",
+  "Tecno",
+  "itel",
+  "OnePlus",
+  "Nothing",
+  "Google Pixel",
+  "Sony",
+  "Motorola",
+  "Nokia",
+  "Lenovo",
+  "Asus ROG",
+  "ZTE / Nubia",
 ];
+
+export const DEFAULT_PRODUCTS: Product[] = [];
 
 export const FONT_FAMILY_MAP: Record<FontFamilyKey, string> = {
   cairo: "var(--font-cairo), 'Cairo', sans-serif",
@@ -133,6 +147,7 @@ export const FONT_SIZE_MAP: Record<FontSizeKey, string> = {
 const SETTINGS_KEY = "bebo_masr_site_settings_v1";
 const PRODUCTS_KEY = "bebo_masr_products_v1";
 const CATEGORIES_KEY = "bebo_masr_categories_v1";
+const CATEGORY_TREE_KEY = "bebo_masr_category_tree_v1";
 const INTRO_KEY = "bebo_masr_intro_config_v1";
 const ANNOUNCEMENT_KEY = "bebo_masr_announcement_config_v1";
 const APPLIED_TRANSFERS_KEY = "bebo_masr_applied_store_transfers_v1";
@@ -161,9 +176,15 @@ export const DEFAULT_ANNOUNCEMENT_CONFIG: AnnouncementConfig = {
   speedSeconds: 18,
   bgColor: "#18181b",
   textColor: "#ffffff",
+  opacity: 0.95,
+  borderColor: "#ffffff",
+  gradientEnabled: false,
+  gradientColors: ["#10b981", "#06b6d4", "#6366f1"],
+  gradientAngleDeg: 90,
+  gradientSpeedSec: 6,
   blinkColors: false,
-  position: "top",
-  animation: "marquee",
+  position: "above-header",
+  animation: "marquee-rtl",
   fontFamily: "inherit",
   fontSizePx: 13,
   fontWeight: 700,
@@ -171,11 +192,21 @@ export const DEFAULT_ANNOUNCEMENT_CONFIG: AnnouncementConfig = {
   textShadow: false,
 };
 
-const ANNOUNCEMENT_POSITIONS: readonly AnnouncementPosition[] = ["top", "bottom"];
+const ANNOUNCEMENT_POSITIONS: readonly AnnouncementPosition[] = [
+  "top",
+  "above-header",
+  "below-header",
+  "bottom",
+];
 const ANNOUNCEMENT_ANIMATIONS: readonly AnnouncementAnimation[] = [
-  "marquee",
+  "none",
   "static",
+  "marquee",
+  "marquee-rtl",
+  "marquee-ltr",
   "pulse",
+  "fade",
+  "slide",
   "blink",
 ];
 const ANNOUNCEMENT_FONT_FAMILIES: readonly AnnouncementFontFamily[] = [
@@ -200,12 +231,13 @@ function canUseStorage(): boolean {
   );
 }
 
-function safeSetItem(key: string, value: string): void {
-  if (!canUseStorage()) return;
+function safeSetItem(key: string, value: string): boolean {
+  if (!canUseStorage()) return false;
   try {
     window.localStorage.setItem(key, value);
+    return true;
   } catch {
-    // تجاهل امتلاء التخزين أو القيود المحلية
+    return false;
   }
 }
 
@@ -293,14 +325,18 @@ function normalizeProduct(raw: unknown, fallbackId: number): Product | null {
     quantity: Math.max(0, Math.floor(clampNumber(input.quantity, 0, 1_000_000, 0))),
     minStock: Math.max(0, Math.floor(clampNumber(input.minStock, 0, 100_000, 3))),
     category: sanitizeText(input.category, "إكسسوارات", 80),
-    image: sanitizeMediaUrl(input.image, DEFAULT_BG_IMAGE),
+    subcategory:
+      typeof input.subcategory === "string" && input.subcategory.trim()
+        ? sanitizeText(input.subcategory, "", 80)
+        : undefined,
+    image: sanitizeMediaUrl(input.image, ""),
     images: (() => {
       const list = Array.isArray(input.images) ? input.images : [];
       const cleaned = list
         .map((u) => sanitizeMediaUrl(u, ""))
         .filter((u) => Boolean(u))
         .slice(0, 10);
-      const main = sanitizeMediaUrl(input.image, DEFAULT_BG_IMAGE);
+      const main = sanitizeMediaUrl(input.image, "");
       if (cleaned.length === 0) return main ? [main] : [];
       // الصورة الرئيسية تبقى دائمًا أول عنصر في المعرض
       if (main && cleaned[0] !== main) {
@@ -495,9 +531,29 @@ function sanitizeAnnouncementConfig(
     ),
     bgColor: sanitizeColor(p.bgColor, fallback.bgColor),
     textColor: sanitizeColor(p.textColor, fallback.textColor),
+    opacity: Math.round(clampNumber(p.opacity, 0.2, 1, fallback.opacity) * 100) / 100,
+    borderColor: sanitizeColor(p.borderColor, fallback.borderColor),
+    gradientEnabled:
+      typeof p.gradientEnabled === "boolean"
+        ? p.gradientEnabled
+        : fallback.gradientEnabled,
+    gradientColors: (() => {
+      const raw = Array.isArray(p.gradientColors) ? p.gradientColors : fallback.gradientColors;
+      const cleaned = raw
+        .map((c) => sanitizeColor(c, ""))
+        .filter(Boolean)
+        .slice(0, 4);
+      return cleaned.length >= 2 ? cleaned : [...fallback.gradientColors];
+    })(),
+    gradientAngleDeg: Math.round(
+      clampNumber(p.gradientAngleDeg, 0, 360, fallback.gradientAngleDeg)
+    ),
+    gradientSpeedSec: Math.round(
+      clampNumber(p.gradientSpeedSec, 2, 30, fallback.gradientSpeedSec)
+    ),
     blinkColors: animation === "blink",
     position: ANNOUNCEMENT_POSITIONS.includes(p.position as AnnouncementPosition)
-      ? (p.position as AnnouncementPosition)
+      ? (p.position === "top" ? "above-header" : (p.position as AnnouncementPosition))
       : fallback.position,
     animation,
     fontFamily: ANNOUNCEMENT_FONT_FAMILIES.includes(
@@ -570,6 +626,109 @@ export function saveCategories(categories: string[]): void {
   );
   const finalCats = clean.length > 0 ? clean : [...DEFAULT_CATEGORIES];
   safeSetItem(CATEGORIES_KEY, JSON.stringify(finalCats));
+  // مزامنة شجرة الأقسام والفرعيات مع قائمة الأقسام الرئيسية
+  const existingTree = getCategoryTree();
+  const subMap = new Map(existingTree.map((n) => [n.name, n.subcategories]));
+  const nextTree: StoreCategoryNode[] = finalCats.map((name) => ({
+    name,
+    subcategories: subMap.get(name) ?? [],
+  }));
+  safeSetItem(CATEGORY_TREE_KEY, JSON.stringify(nextTree));
+  dispatchStoreUpdated();
+}
+
+function normalizeCategoryKey(value: string): string {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/[أإآٱ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function dedupeNormalizedList(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    const clean = sanitizeText(raw, "", 80);
+    const key = normalizeCategoryKey(clean);
+    if (!clean || !key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+function defaultSubcategoriesFor(categoryName: string): string[] {
+  return normalizeCategoryKey(categoryName) === normalizeCategoryKey("قطع غيار")
+    ? [...DEFAULT_SPARE_PART_BRANDS]
+    : [];
+}
+
+export function getCategoryTree(): StoreCategoryNode[] {
+  const cats = getCategories();
+  if (!canUseStorage()) {
+    return cats.map((name) => ({ name, subcategories: defaultSubcategoriesFor(name) }));
+  }
+  try {
+    const raw = window.localStorage.getItem(CATEGORY_TREE_KEY);
+    if (!raw) {
+      return cats.map((name) => ({ name, subcategories: defaultSubcategoriesFor(name) }));
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return cats.map((name) => ({ name, subcategories: defaultSubcategoriesFor(name) }));
+    }
+    const subMap = new Map<string, string[]>();
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const node = item as Partial<StoreCategoryNode>;
+      const name = sanitizeText(node.name, "", 80);
+      if (!name) continue;
+      const subs = Array.isArray(node.subcategories)
+        ? dedupeNormalizedList(node.subcategories)
+        : [];
+      subMap.set(normalizeCategoryKey(name), subs);
+    }
+    return cats.map((name) => {
+      const key = normalizeCategoryKey(name);
+      const savedSubs = subMap.get(key);
+      return {
+        name,
+        subcategories: savedSubs !== undefined ? savedSubs : defaultSubcategoriesFor(name),
+      };
+    });
+  } catch {
+    return cats.map((name) => ({ name, subcategories: defaultSubcategoriesFor(name) }));
+  }
+}
+
+export function saveCategoryTree(tree: StoreCategoryNode[]): void {
+  if (!canUseStorage()) return;
+  const seen = new Set<string>();
+  const cleanTree: StoreCategoryNode[] = [];
+  for (const node of Array.isArray(tree) ? tree : []) {
+    const name = sanitizeText(node?.name, "", 80);
+    const key = normalizeCategoryKey(name);
+    if (!name || !key || seen.has(key)) continue;
+    seen.add(key);
+    const subs = Array.isArray(node?.subcategories)
+      ? dedupeNormalizedList(node.subcategories)
+      : [];
+    cleanTree.push({ name, subcategories: subs });
+  }
+  if (cleanTree.length === 0) {
+    for (const name of DEFAULT_CATEGORIES) {
+      cleanTree.push({ name, subcategories: defaultSubcategoriesFor(name) });
+    }
+  }
+  safeSetItem(
+    CATEGORIES_KEY,
+    JSON.stringify(cleanTree.map((n) => n.name))
+  );
+  safeSetItem(CATEGORY_TREE_KEY, JSON.stringify(cleanTree));
   dispatchStoreUpdated();
 }
 
@@ -577,8 +736,10 @@ export function renameCategory(oldName: string, newName: string): void {
   const cleanOld = sanitizeText(oldName, "", 80);
   const cleanNew = sanitizeText(newName, "", 80);
   if (!cleanNew || !cleanOld || cleanOld === cleanNew) return;
-  const cats = getCategories().map((c) => (c === cleanOld ? cleanNew : c));
-  saveCategories(cats);
+  const tree = getCategoryTree().map((n) =>
+    n.name === cleanOld ? { ...n, name: cleanNew } : n
+  );
+  saveCategoryTree(tree);
   const prods = getProducts().map((p) =>
     p.category === cleanOld ? { ...p, category: cleanNew } : p
   );
@@ -588,31 +749,29 @@ export function renameCategory(oldName: string, newName: string): void {
 export function deleteCategory(categoryName: string): void {
   const cleanName = sanitizeText(categoryName, "", 80);
   if (!cleanName) return;
-  const remaining = getCategories().filter((c) => c !== cleanName);
-  const fallback = remaining[0] || "إكسسوارات";
-  saveCategories(remaining.length > 0 ? remaining : [fallback]);
+  const remainingTree = getCategoryTree().filter((n) => n.name !== cleanName);
+  const fallback = remainingTree[0]?.name || "إكسسوارات";
+  saveCategoryTree(
+    remainingTree.length > 0 ? remainingTree : [{ name: fallback, subcategories: [] }]
+  );
   const prods = getProducts().map((p) =>
-    p.category === cleanName ? { ...p, category: fallback } : p
+    p.category === cleanName ? { ...p, category: fallback, subcategory: undefined } : p
   );
   saveProducts(prods);
 }
 
 export function getProducts(): Product[] {
-  if (!canUseStorage()) return DEFAULT_PRODUCTS.map((p) => ({ ...p }));
+  if (!canUseStorage()) return [];
   try {
     const raw = window.localStorage.getItem(PRODUCTS_KEY);
-    if (!raw) {
-      safeSetItem(PRODUCTS_KEY, JSON.stringify(DEFAULT_PRODUCTS));
-      return DEFAULT_PRODUCTS.map((p) => ({ ...p }));
-    }
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return DEFAULT_PRODUCTS.map((p) => ({ ...p }));
-    const normalized = parsed
+    if (!Array.isArray(parsed)) return [];
+    return parsed
       .map((item, idx) => normalizeProduct(item, idx + 1))
       .filter((item): item is Product => item !== null);
-    return normalized;
   } catch {
-    return DEFAULT_PRODUCTS.map((p) => ({ ...p }));
+    return [];
   }
 }
 

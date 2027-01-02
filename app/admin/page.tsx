@@ -5,6 +5,17 @@ import AdminMediaStudio from "@/components/AdminMediaStudio";
 import LeavesSection from "@/components/admin/LeavesSection";
 import DesignerStudio from "@/components/DesignerStudio";
 import OwnerOperationsPanels from "@/components/owner/OwnerOperationsPanels";
+import SaasWorkspace from "@/components/admin/SaasWorkspace";
+import ReleaseNotesDrawer from "@/components/admin/ReleaseNotesDrawer";
+import { useSaasTick } from "@/components/owner/saas/SaasUi";
+import { getSaasFeatureFlags } from "@/lib/owner/saasFlags";
+import {
+  SAAS_MODULES,
+  getVisibleSaasModules,
+  mapAdminRoleToSaasRole,
+  type SaasModuleId,
+} from "@/lib/saasAccess";
+import { fetchAdminEntitlementFeaturesAction } from "@/lib/saas/actions";
 import { DEFAULT_OWNER_ADMIN_THEME, getOwnerAdminTheme, ownerAdminThemeToStyle, OWNER_ADMIN_THEME_EVENT } from "@/lib/owner/ownerAdminTheme";
 import CommissionControl, { CommissionRoleType } from "@/components/admin/CommissionControl";
 import TargetBoard, { SalesMotivationCard } from "@/components/admin/TargetBoard";
@@ -130,7 +141,8 @@ type AdminSection =
   | "users"
   | "leaves"
   | "audit"
-  | "design";
+  | "design"
+  | "saas";
 
 type StoreSubTab = "products" | "categories";
 type SettingsSubTab = "design" | "media" | "branding" | "branches";
@@ -801,7 +813,12 @@ function PasswordInput({
 }
 
 export default function AdminPage() {
+  // إعادة التصيير عند تغيير بوابة التفعيل/بيانات SaaS (حتى تختفي الوحدة فوراً لو أغلقها المالك).
+  useSaasTick();
   const [currentUser, setCurrentUser] = useState<StaffUser | null>(null);
+  // تفعيل المميزات من قاعدة البيانات (tenant_entitlements) عندما تتوفر جلسة Supabase للموظف.
+  const [saasDbFeatures, setSaasDbFeatures] = useState<Record<string, boolean> | null>(null);
+  const [saasDbTenantId, setSaasDbTenantId] = useState<string | null>(null);
   const [ownerAdminTheme, setOwnerAdminTheme] = useState(DEFAULT_OWNER_ADMIN_THEME);
   const [authChecked, setAuthChecked] = useState(false);
 
@@ -1165,13 +1182,78 @@ export default function AdminPage() {
     );
   }, [canDesign, isGM, effectivePermissions]);
 
+  // دور SaaS الموافق لدور الموظف الحالي (null = لا وحدات SaaS لهذا الدور).
+  const saasRole = useMemo(() => {
+    if (!currentUser) return null;
+    return mapAdminRoleToSaasRole(effectiveRoleKey, isGM);
+  }, [currentUser, effectiveRoleKey, isGM]);
+
+  // جلب المميزات المفعّلة للمتجر من السيرفر (Supabase) — إن لم تتوفر جلسة Supabase
+  // نرجع تلقائياً لبوابة Feature Flags المحلية حتى لا تتأثر تجربة /admin الحالية.
+  const currentStaffId = currentUser?.id ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      if (cancelled) return;
+      if (!currentStaffId) {
+        setSaasDbFeatures(null);
+        setSaasDbTenantId(null);
+        return;
+      }
+      try {
+        const res = await fetchAdminEntitlementFeaturesAction();
+        if (cancelled) return;
+        if (res.configured && res.authenticated && res.tenantId) {
+          setSaasDbFeatures(res.features);
+          setSaasDbTenantId(res.tenantId);
+        } else {
+          setSaasDbFeatures(null);
+          setSaasDbTenantId(null);
+        }
+      } catch {
+        if (!cancelled) {
+          setSaasDbFeatures(null);
+          setSaasDbTenantId(null);
+        }
+      }
+    };
+    const timer = window.setTimeout(() => void refresh(), 0);
+    const onFocus = () => void refresh();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [currentStaffId]);
+
+  // خريطة التفعيل الفعّالة: مصدر الحقيقة هو tenant_entitlements عند وجود سياق Supabase،
+  // وإلا بوابة Feature Flags المحلية. الوحدات المقفلة لا تظهر ولا تُفتح تبويباتها.
+  const saasFlags: Partial<Record<SaasModuleId, boolean>> = { ...getSaasFeatureFlags() };
+  if (saasDbTenantId) {
+    for (const mod of SAAS_MODULES) {
+      const ownedByTenant = Boolean(saasDbFeatures?.[mod.id]);
+      saasFlags[mod.id] = mod.flagGated
+        ? saasFlags[mod.id] !== false && ownedByTenant
+        : ownedByTenant;
+    }
+  }
+
+  // عدد وحدات SaaS الظاهرة فعلياً = مسموحة بالدور + مفعّلة (من قاعدة البيانات أو بوابة المالك).
+  // (يُحسب في كل تصيير؛ useSaasTick أعلاه يعيد التصيير عند أي تحديث لمفاتيح SaaS.)
+  const saasVisibleCount = saasRole ? getVisibleSaasModules(saasRole, saasFlags).length : 0;
+
   const allowedSections = useMemo(() => {
-    if (designOnly) return ["design", "leaves"] as AdminSection[];
+    if (designOnly) {
+      return (saasVisibleCount > 0 ? ["design", "leaves", "saas"] : ["design", "leaves"]) as AdminSection[];
+    }
     const base = getAllowedSections(effectivePermissions, canDesign);
     // التشغيل اليومي (نبض اليوم/الخزنة/المخزون/CRM/الأدوات) للمدير العام فقط.
     if (isGM && !base.includes("operations")) base.splice(1, 0, "operations");
+    // وحدات SaaS تظهر فقط لو فعّلها المالك لدور الموظف الحالي.
+    if (saasVisibleCount > 0) base.push("saas");
     return base;
-  }, [designOnly, effectivePermissions, canDesign, isGM]);
+  }, [designOnly, effectivePermissions, canDesign, isGM, saasVisibleCount]);
 
   useEffect(() => {
     if (!allowedSections.includes(activeSection)) {
@@ -2197,6 +2279,7 @@ export default function AdminPage() {
   const navItems: { id: AdminSection; label: string; badge?: number }[] = designOnly
     ? [
         { id: "design", label: "استوديو التصميم" },
+        ...(saasVisibleCount > 0 ? [{ id: "saas" as const, label: "وحدات SaaS" }] : []),
         {
           id: "leaves",
           label: "الإجازات",
@@ -2204,6 +2287,7 @@ export default function AdminPage() {
       ]
     : [
         { id: "dashboard", label: "الرئيسية" },
+        ...(saasVisibleCount > 0 ? [{ id: "saas" as const, label: "وحدات SaaS" }] : []),
         ...(isGM ? [{ id: "operations" as const, label: "التشغيل اليومي" }] : []),
         ...(canDesign ? [{ id: "design" as const, label: "استوديو التصميم" }] : []),
         ...(effectivePermissions.canManageStore ? [{ id: "store" as const, label: "المتجر والأقسام" }] : []),
@@ -2307,10 +2391,22 @@ export default function AdminPage() {
         </aside>
 
         <main className="min-w-0 space-y-6">
+          {/* تحديثات النظام (Release Notes): تظهر فقط لأدوار Admin / General Manager */}
+          <ReleaseNotesDrawer canView={isGM} />
+
           {activeSection === "design" && canDesign && (
             <section className="space-y-4">
               <DesignerStudio embedded />
             </section>
+          )}
+
+          {activeSection === "saas" && saasVisibleCount > 0 && (
+            <SaasWorkspace
+              roleKey={effectiveRoleKey}
+              isGM={isGM}
+              flags={saasFlags}
+              dbGated={Boolean(saasDbTenantId)}
+            />
           )}
 
           {activeSection === "operations" && isGM && (

@@ -146,7 +146,7 @@ export const ROLE_LABELS: Record<AdminRole, string> = {
 };
 
 export function normalizeAdminRole(role?: string): AdminRole {
-  if (!role) return "sales";
+  if (!role) return "custom";
   if (role === "super_admin" || role === "general_manager") return "general_manager";
   if (role === "store_admin" || role === "website_coordinator" || role === "designer") {
     return "website_coordinator";
@@ -158,7 +158,7 @@ export function normalizeAdminRole(role?: string): AdminRole {
   if (role === "branch_manager") return "branch_manager";
   if (role === "sales") return "sales";
   if (role === "custom") return "custom";
-  return "sales";
+  return "custom";
 }
 
 export function isGeneralManagerUser(user?: Pick<StaffUser, "role" | "secondaryRoles"> | null): boolean {

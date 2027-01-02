@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Ticket, getAllTickets, normalizeTicketId } from "@/lib/ticketsStorage";
 import {
   AnnouncementConfig,
@@ -14,10 +15,13 @@ import {
   SiteSettings,
   getAnnouncementConfig,
   getCategories,
+  getCategoryTree,
   getEffectiveProductPrice,
   getIntroConfig,
   getProducts,
   getSiteSettings,
+  saveProducts,
+  type StoreCategoryNode,
 } from "@/lib/storeStorage";
 import {
   BRANDING_FONT_CSS,
@@ -29,14 +33,12 @@ import {
   ALL_CONTACT_CHANNELS,
   DEFAULT_DESIGNER_CONFIG,
   DEFAULT_MAINTENANCE_SECTIONS,
-  DEFAULT_STORE_SECTIONS,
   DESIGNER_CONFIG_EVENT,
   DESIGNER_CONFIG_KEY,
   DesignerConfig,
   DesignerContactChannel,
   DesignerFontKey,
   DesignerMaintenanceSectionId,
-  DesignerStoreSectionId,
   dimnessToAlpha,
   getDesignerConfig,
 } from "@/lib/designerConfig";
@@ -47,6 +49,7 @@ import {
   getCurrentCustomer,
   getFavoriteIds,
   toggleFavorite,
+  toggleGuestFavorite,
 } from "@/lib/customerAuth";
 import { CustomerPanel, ProductReviewsSection } from "@/components/CustomerPanel";
 import {
@@ -73,6 +76,37 @@ import {
   enqueueWebhookEvent,
   getFeatureFlags,
 } from "@/lib/owner/architecture";
+import {
+  getCurrencyTaxConfig,
+  getCartRecommendations,
+  getMerchSettings,
+  getRecommendationsForProduct,
+} from "@/lib/owner/saasCommerce";
+import { roundMoney } from "@/lib/owner/saasStore";
+import { useSaasTick } from "@/components/owner/saas/SaasUi";
+import dynamic from "next/dynamic";
+import { withAlphaColor, type BiboCatalogProduct } from "@/lib/storefront/biboCatalog";
+
+const BiboStoreCatalog = dynamic(() => import("@/components/store/BiboStoreCatalog"), {
+  ssr: false,
+  loading: () => (
+    <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-10 text-center text-xs font-bold backdrop-blur-xl">
+      جارٍ تحميل الكتالوج...
+    </div>
+  ),
+});
+
+const SAAS_UI_TEXT: Record<string, Record<Language, string>> = {
+  subtotal: { ar: "المجموع الفرعي", en: "Subtotal", fr: "Sous-total", de: "Zwischensumme", es: "Subtotal", tr: "Ara toplam" },
+  tax: { ar: "الضريبة", en: "Tax", fr: "Taxe", de: "Steuer", es: "Impuesto", tr: "Vergi" },
+  taxIncluded: { ar: "مشمولة", en: "included", fr: "incluse", de: "enthalten", es: "incluida", tr: "dahil" },
+  recommendations: { ar: "مقترحات لك", en: "Recommended for you", fr: "Recommandé pour vous", de: "Für Sie empfohlen", es: "Recomendado para ti", tr: "Sizin için önerilen" },
+  smartSearch: { ar: "بحث ذكي", en: "Smart search", fr: "Recherche intelligente", de: "Intelligente Suche", es: "Búsqueda inteligente", tr: "Akıllı arama" },
+};
+
+function saasLabel(key: string, lang: Language): string {
+  return SAAS_UI_TEXT[key]?.[lang] || SAAS_UI_TEXT[key]?.ar || key;
+}
 
 const FALLBACK_IMAGE =
   "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=900&q=80";
@@ -82,7 +116,26 @@ const INTRO_SESSION_KEY = "bebo_masr_intro_seen_v1";
 const CART_STORAGE_KEY = "bebo_masr_cart_v1";
 const ALL_CATEGORY = "الكل";
 
-type StoreSortMode = "default" | "price_asc" | "price_desc" | "best_selling";
+function catalogIdToNumber(id: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return ((hash >>> 0) % 2147483646) + 1;
+}
+
+function catalogProductToStoreProduct(item: BiboCatalogProduct): Product {
+  return {
+    id: catalogIdToNumber(item.id),
+    name: item.nameAr || item.nameEn || item.sku,
+    price: item.price,
+    quantity: item.stockQty,
+    category: item.category || (item.kind === "spare_part" ? "قطع غيار" : "إكسسوارات"),
+    image: item.imageUrl || FALLBACK_IMAGE,
+    branchId: "ALL",
+  };
+}
 
 const CONTACT_GRID_CLASS: Record<1 | 2 | 4, string> = {
   1: "grid grid-cols-1 gap-3",
@@ -169,7 +222,6 @@ function isSafeFontUrl(url: string): boolean {
   return SAFE_FONT_URL.test(url.trim());
 }
 
-/** صور المنتج الفعلية (معرض متعدد) مع ضمان عدم وجود روابط غير آمنة. */
 function getProductImages(product: Product): string[] {
   const list: string[] = [];
   if (Array.isArray(product.images)) {
@@ -183,7 +235,6 @@ function getProductImages(product: Product): string[] {
   return list.length > 0 ? list : [FALLBACK_IMAGE];
 }
 
-/** يحوّل روابط يوتيوب/فيميو إلى رابط تشغيل مضمّن، وإلا يرجع null (فيديو مباشر). */
 function getVideoEmbedUrl(url: string): string | null {
   const trimmed = url.trim();
   if (!trimmed) return null;
@@ -337,6 +388,7 @@ function hasSavedDesignerConfig(): boolean {
 }
 
 export default function StoreAndMaintenancePage() {
+  useSaasTick();
   const [activeTab, setActiveTab] = useState<"store" | "maintenance">("store");
 
   const [settings, setSettings] = useState<SiteSettings>({
@@ -355,12 +407,10 @@ export default function StoreAndMaintenancePage() {
 
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<string>(ALL_CATEGORY);
+  const [categoryTree, setCategoryTree] = useState<StoreCategoryNode[]>([]);
+  const [, setSelectedCategory] = useState<string>(ALL_CATEGORY);
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [sortBy, setSortBy] = useState<StoreSortMode>("default");
-  const [minPrice, setMinPrice] = useState<string>("");
-  const [maxPrice, setMaxPrice] = useState<string>("");
-  const [salesCounts, setSalesCounts] = useState<Record<number, number>>({});
+  const [, setSalesCounts] = useState<Record<number, number>>({});
 
   const [cart, setCart] = useState<{ product: Product; qty: number }[]>([]);
   const cartHydratedRef = useRef(false);
@@ -379,11 +429,9 @@ export default function StoreAndMaintenancePage() {
   const [lastOrder, setLastOrder] = useState<StoreOrder | null>(null);
   const [flags, setFlags] = useState(DEFAULT_FEATURE_FLAGS);
 
-  // مفاتيح الميزات من لوحة المالك (تعطيل المتجر أو تتبع الصيانة حسب الخطة)
   useEffect(() => {
     const applyFlags = () => {
       const next = getFeatureFlags();
-      // لا نُفرغ الواجهة بالكامل: لو الاتنين متعطلين نرجع الافتراضي
       if (!next.store && !next.maintenance) {
         setFlags({ ...next, store: true, maintenance: true });
         return;
@@ -412,13 +460,11 @@ export default function StoreAndMaintenancePage() {
     return () => window.clearTimeout(timer);
   }, [storeEnabled, maintenanceEnabled, activeTab]);
 
-  // تحميل اللغة المحفوظة + متابعة تغييرها
   useEffect(() => {
     const applyLang = () => setLang(getStoredLanguage());
     applyLang();
     window.addEventListener(LANGUAGE_UPDATED_EVENT, applyLang);
     window.addEventListener("storage", applyLang);
-    // لو المتصفح إنجليزي أول زيارة، نحفظ اختياره المبدئي
     if (!window.localStorage.getItem("bebo_masr_language_v1")) {
       saveLanguage(getStoredLanguage());
     }
@@ -450,6 +496,7 @@ export default function StoreAndMaintenancePage() {
       const loadedAnnouncement = getAnnouncementConfig();
       const loadedProducts = getProducts();
       const loadedCategories = getCategories();
+      const loadedCategoryTree = getCategoryTree();
       const loadedCustomer = getCurrentCustomer();
 
       const counts: Record<number, number> = {};
@@ -471,6 +518,7 @@ export default function StoreAndMaintenancePage() {
       setAnnouncement(loadedAnnouncement);
       setProducts(loadedProducts);
       setCategories(loadedCategories);
+      setCategoryTree(loadedCategoryTree);
       setCustomer(loadedCustomer);
       setFavorites(getFavoriteIds(loadedCustomer?.id ?? null));
 
@@ -524,6 +572,52 @@ export default function StoreAndMaintenancePage() {
     };
   }, []);
 
+  // تحديث بيانات SEO (العنوان والوصف والكلمات المفتاحية) في head الصفحة
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const seoTitle = designer.texts.seoTitle?.trim();
+    const seoDescription = designer.texts.seoDescription?.trim();
+    const seoKeywords = designer.texts.seoKeywords?.trim();
+    if (seoTitle) document.title = seoTitle;
+
+    const upsertMeta = (name: string, content: string) => {
+      if (!content) return;
+      let tag = document.querySelector(`meta[name="${name}"]`);
+      if (!tag) {
+        tag = document.createElement("meta");
+        tag.setAttribute("name", name);
+        document.head.appendChild(tag);
+      }
+      tag.setAttribute("content", content);
+    };
+    upsertMeta("description", seoDescription || "");
+    upsertMeta("keywords", seoKeywords || "");
+  }, [designer.texts.seoTitle, designer.texts.seoDescription, designer.texts.seoKeywords]);
+
+  useEffect(() => {
+    let q = "";
+    try {
+      q = new URLSearchParams(window.location.search).get("q") || "";
+    } catch {
+      q = "";
+    }
+    if (!q) return;
+    const timer = window.setTimeout(() => setSearchQuery(q), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    let tab = "";
+    try {
+      tab = new URLSearchParams(window.location.search).get("tab") || "";
+    } catch {
+      tab = "";
+    }
+    if (tab !== "maintenance" && tab !== "store") return;
+    const timer = window.setTimeout(() => setActiveTab(tab), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   const activeIntro = useMemo(() => {
     if (designerSaved) {
       return activeTab === "store" ? designer.introStore : designer.introMaintenance;
@@ -571,38 +665,6 @@ export default function StoreAndMaintenancePage() {
     }
   }, [cart]);
 
-  const visibleProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const min = minPrice.trim() === "" ? null : Number(minPrice);
-    const max = maxPrice.trim() === "" ? null : Number(maxPrice);
-    const filtered = products.filter((p) => {
-      const matchesCat =
-        selectedCategory === ALL_CATEGORY || !selectedCategory || p.category === selectedCategory;
-      const matchesQuery =
-        !q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
-      const price = getEffectiveProductPrice(p);
-      const matchesMin = min === null || !Number.isFinite(min) || price >= min;
-      const matchesMax = max === null || !Number.isFinite(max) || price <= max;
-      return matchesCat && matchesQuery && matchesMin && matchesMax;
-    });
-    if (sortBy === "price_asc") {
-      return [...filtered].sort(
-        (a, b) => getEffectiveProductPrice(a) - getEffectiveProductPrice(b)
-      );
-    }
-    if (sortBy === "price_desc") {
-      return [...filtered].sort(
-        (a, b) => getEffectiveProductPrice(b) - getEffectiveProductPrice(a)
-      );
-    }
-    if (sortBy === "best_selling") {
-      return [...filtered].sort(
-        (a, b) => (salesCounts[b.id] || 0) - (salesCounts[a.id] || 0)
-      );
-    }
-    return filtered;
-  }, [products, selectedCategory, searchQuery, minPrice, maxPrice, sortBy, salesCounts]);
-
   const stockLimit = (product: Product): number =>
     typeof product.quantity === "number" ? Math.max(0, product.quantity) : Number.POSITIVE_INFINITY;
 
@@ -636,20 +698,90 @@ export default function StoreAndMaintenancePage() {
     setCart((prev) => prev.filter((item) => item.product.id !== productId));
   };
 
-  const handleToggleFavorite = (productId: number) => {
-    if (!customer) {
+  const handleToggleFavoriteId = useCallback(
+    (productId: number) => {
+      if (!Number.isFinite(productId)) return;
+      if (customer) {
+        const res = toggleFavorite(customer.id, productId);
+        setFavorites(res.ids);
+        return;
+      }
+      const res = toggleGuestFavorite(productId);
+      setFavorites(res.ids);
       setIsAccountOpen(true);
-      return;
-    }
-    const res = toggleFavorite(customer.id, productId);
-    setFavorites(res.ids);
-  };
+    },
+    [customer],
+  );
+
+  const handleToggleCatalogFavorite = useCallback(
+    (item: BiboCatalogProduct) => {
+      const numericId = catalogIdToNumber(item.id);
+      handleToggleFavoriteId(numericId);
+    },
+    [handleToggleFavoriteId],
+  );
+
+  const handleSelectCatalogProduct = useCallback(
+    (item: BiboCatalogProduct) => {
+      const numericId = catalogIdToNumber(item.id);
+      const found = products.find((p) => p.id === numericId);
+      setPreviewProduct(found ?? catalogProductToStoreProduct(item));
+    },
+    [products],
+  );
+
+  useEffect(() => {
+    const onCatalogAdd = (event: Event) => {
+      const detail = (event as CustomEvent<BiboCatalogProduct | undefined>).detail;
+      if (!detail || typeof detail.id !== "string") return;
+      const limit = Math.max(0, Math.trunc(detail.stockQty));
+      if (limit <= 0) return;
+      const product = catalogProductToStoreProduct(detail);
+      setCart((prev) => {
+        const existing = prev.find((item) => item.product.id === product.id);
+        if (existing) {
+          return prev.map((item) =>
+            item.product.id === product.id
+              ? { ...item, product, qty: Math.min(limit, item.qty + 1) }
+              : item
+          );
+        }
+        return [...prev, { product, qty: 1 }];
+      });
+    };
+    window.addEventListener("bibo:add-to-cart", onCatalogAdd);
+    return () => window.removeEventListener("bibo:add-to-cart", onCatalogAdd);
+  }, []);
 
   const cartCount = cart.reduce((sum, item) => sum + item.qty, 0);
-  const cartTotal = cart.reduce(
-    (sum, item) => sum + getEffectiveProductPrice(item.product) * item.qty,
-    0
+  const taxConfig = getCurrencyTaxConfig();
+  const taxRegion = taxConfig.regions.find((r) => r.enabled) || null;
+  const taxRatePct = taxRegion ? taxRegion.ratePct : 0;
+  const cartLines = cart.map(({ product, qty }) => {
+    const base = getEffectiveProductPrice(product);
+    const unit =
+      !taxRegion || taxConfig.pricesIncludeTax
+        ? base
+        : roundMoney(base * (1 + taxRatePct / 100));
+    return { product, qty, base, unit, lineTotal: roundMoney(unit * qty) };
+  });
+  const cartSubtotal = roundMoney(
+    cartLines.reduce((sum, line) => sum + line.base * line.qty, 0)
   );
+  const cartTax = !taxRegion
+    ? 0
+    : taxConfig.pricesIncludeTax
+      ? roundMoney(cartSubtotal - cartSubtotal / (1 + taxRatePct / 100))
+      : roundMoney(cartSubtotal * (taxRatePct / 100));
+  const cartTotal = roundMoney(cartLines.reduce((sum, line) => sum + line.lineTotal, 0));
+  const cartRecommendations = cart.length
+    ? getCartRecommendations(
+        cart.map((line) => line.product.id),
+        3
+      )
+        .map((rec) => ({ rec, product: products.find((p) => p.id === rec.productId) }))
+        .filter((x): x is { rec: (typeof x)["rec"]; product: Product } => Boolean(x.product))
+    : [];
 
   const dir = getLanguageDir(lang);
   const dt = designer.theme;
@@ -685,19 +817,59 @@ export default function StoreAndMaintenancePage() {
 
   const handleCheckoutWhatsApp = () => {
     if (cart.length === 0) return;
+
+    const currentProducts = getProducts();
+    const qtyByProductId = new Map<number, number>();
+    for (const line of cartLines) {
+      qtyByProductId.set(line.product.id, (qtyByProductId.get(line.product.id) ?? 0) + line.qty);
+    }
+    const nextProducts = currentProducts.map((p) => {
+      const requested = qtyByProductId.get(p.id) ?? 0;
+      if (requested <= 0) return p;
+      const available = typeof p.quantity === "number" ? Math.max(0, p.quantity) : 0;
+      if (available < requested) return p;
+      return { ...p, quantity: available - requested };
+    });
+
+    const insufficient = cartLines.find(({ product, qty }) => {
+      const stored = currentProducts.find((p) => p.id === product.id);
+      if (!stored) return false;
+      const available = typeof stored.quantity === "number" ? Math.max(0, stored.quantity) : 0;
+      return available < qty;
+    });
+    if (insufficient) {
+      window.alert(`الكمية المطلوبة من «${insufficient.product.name}» غير متوفرة حاليًا في المخزون.`);
+      return;
+    }
+
     const order = createOrder({
       customerId: customer?.id ?? null,
       customerName: customer?.name ?? "",
       customerPhone: customer?.phone ?? "",
-      items: cart.map(({ product, qty }) => ({
+      items: cartLines.map(({ product, qty, unit }) => ({
         productId: product.id,
         name: product.name,
         qty,
-        unitPrice: getEffectiveProductPrice(product),
+        unitPrice: unit,
       })),
       currency: dx.priceCurrency,
       paymentMethod,
     });
+    if (!order) return;
+
+    saveProducts(nextProducts);
+    setProducts(nextProducts);
+    setLastOrder(order);
+    setCart([]);
+    if (customer) linkGuestOrdersToCustomer(customer);
+    void enqueueWebhookEvent("order.created", {
+      orderNumber: order.orderNumber,
+      total: order.total,
+      paymentMethod: order.paymentMethod,
+      customerId: order.customerId,
+      itemsCount: order.items.length,
+    });
+
     const payName = t(
       paymentMethod === "cash_on_delivery"
         ? "paymentCashOnDelivery"
@@ -709,33 +881,23 @@ export default function StoreAndMaintenancePage() {
               ? "paymentInstapay"
               : "paymentWhatsapp"
     );
-    const lines = cart.map(
-      ({ product, qty }) =>
-        `- ${product.name} × ${qty} = ${getEffectiveProductPrice(product) * qty} ${dx.priceCurrency}`
+    const lines = cartLines.map(
+      ({ product, qty, lineTotal }) =>
+        `- ${product.name} × ${qty} = ${lineTotal} ${dx.priceCurrency}`
     );
-    const header = order
-      ? `${t("orderRecordedTitle")} (${order.orderNumber}) - ${settings.siteName}:`
-      : `طلب جديد من ${settings.siteName}:`;
+    const header = `${t("orderRecordedTitle")} (${order.orderNumber}) - ${settings.siteName}:`;
+    const taxLine =
+      taxRegion && taxRatePct > 0
+        ? `\n${saasLabel("tax", lang)} (${taxRatePct}%${taxConfig.pricesIncludeTax ? ` ${saasLabel("taxIncluded", lang)}` : ""}): ${cartTax} ${dx.priceCurrency}`
+        : "";
     const msg = encodeURIComponent(
-      `${header}\n${lines.join("\n")}\n${dx.cartTotalLabel}: ${cartTotal} ${dx.priceCurrency}\n${t("paymentMethodLabel")}: ${payName}`
+      `${header}\n${lines.join("\n")}\n${saasLabel("subtotal", lang)}: ${cartSubtotal} ${dx.priceCurrency}${taxLine}\n${dx.cartTotalLabel}: ${order.total} ${dx.priceCurrency}\n${t("paymentMethodLabel")}: ${payName}`
     );
     window.open(
       `https://wa.me/${contact.whatsappNumber}?text=${msg}`,
       "_blank",
       "noopener,noreferrer"
     );
-    if (order) {
-      setLastOrder(order);
-      void enqueueWebhookEvent("order.created", {
-        orderNumber: order.orderNumber,
-        total: order.total,
-        paymentMethod: order.paymentMethod,
-        customerId: order.customerId,
-        itemsCount: order.items.length,
-      });
-    }
-    setCart([]);
-    if (customer) linkGuestOrdersToCustomer(customer);
   };
 
   const handleTrackSubmit = (e: React.FormEvent) => {
@@ -789,20 +951,69 @@ export default function StoreAndMaintenancePage() {
     ? dt.ticketsAccentColor || dt.trackingAccentColor
     : designExt.trackingAccentColor || accentColor;
   const trackingSurface = designerSaved
-    ? dt.ticketsSurfaceColor || dt.themeSurfaceColor
+    ? dt.ticketsSurfaceColor || dt.trackingBgColor || dt.themeSurfaceColor
     : surfaceColor;
 
-  const headerColor = designerSaved
-    ? dt.headerStripColor
-    : designExt.headerStripColor || "rgba(11, 12, 16, 0.8)";
+  const headerBgBase = designerSaved
+    ? dt.headerBgColor || dt.headerStripColor
+    : designExt.headerStripColor || "#0b0c10";
+  const headerOpacity = designerSaved ? dt.headerOpacity : 0.85;
+  const headerHeightPx = designerSaved ? dt.headerHeightPx : 68;
+  const headerColor = withAlphaColor(headerBgBase, headerOpacity);
+  const accountCartBarColor = designerSaved
+    ? withAlphaColor(dt.accountCartBarBgColor || dt.themeSurfaceColor, dt.accountCartBarOpacity)
+    : "rgba(18, 20, 26, 0.85)";
   const siteNameColor = designerSaved ? dt.siteNameColor : designExt.siteNameColor || "#ffffff";
   const siteNameSize = designerSaved ? dt.siteNameSizePx : designExt.siteNameSizePx ?? 22;
-  const useLogo = designerSaved ? dt.useLogoInsteadOfName : Boolean(designExt.useLogoInsteadOfName);
-  const logoUrl = designerSaved ? dt.logoUrl : designExt.logoUrl || "";
-  const logoSize = designerSaved ? dt.logoSizePx : 36;
+  const useLogo = designerSaved
+    ? dt.useLogoInsteadOfName || Boolean(designExt.useLogoInsteadOfName)
+    : Boolean(designExt.useLogoInsteadOfName);
+  const logoUrl = designerSaved
+    ? dt.logoUrl || designExt.logoUrl || ""
+    : designExt.logoUrl || "";
+  const logoSize = designerSaved ? dt.logoSizePx : 42;
   const cartBg = designerSaved ? dt.cartBgColor : designExt.cartBgColor;
   const cartText = designerSaved ? dt.cartTextColor : designExt.cartTextColor;
-  // ألوان النصوص والأزرار من استوديو التصميم (مع قيم افتراضية للوضع القديم)
+
+  const rawHeaderBrandMode = designerSaved
+    ? dt.headerBrandMode || (dt.useLogoInsteadOfName ? "logo" : "text")
+    : useLogo
+      ? "logo"
+      : "text";
+  const headerBrandMode =
+    rawHeaderBrandMode === "text" && useLogo && logoUrl ? "logo" : rawHeaderBrandMode;
+  const logoAlignment = dt.logoAlignment ?? "right";
+  const logoOffsetX = dt.logoOffsetX ?? 0;
+  const logoFrameBgColor = dt.logoFrameBgColor ?? "";
+  const logoFramePaddingPx = dt.logoFramePaddingPx ?? 0;
+  const logoRadiusPx = dt.logoRadiusPx ?? 8;
+  const allowLogoOverflow = designerSaved ? Boolean(dt.allowLogoOverflow) : true;
+
+  const headerButtonOrder =
+    Array.isArray(dt.headerButtonOrder) && dt.headerButtonOrder.length > 0
+      ? dt.headerButtonOrder
+      : (["language", "account", "cart"] as const);
+  const hiddenHeaderButtons = dt.hiddenHeaderButtons ?? [];
+  const navAlignment = dt.navAlignment ?? "center";
+  const heroActionsPlacement = dt.heroActionsPlacement ?? "inline";
+  const customNavItems = dt.customNavItems ?? [];
+
+  const accountButtonBgColor = dt.accountButtonBgColor ?? "";
+  const accountButtonBgOpacity = dt.accountButtonBgOpacity ?? 1;
+  const accountButtonTextColor = dt.accountButtonTextColor || "#ffffff";
+  const accountButtonRadiusPx = dt.accountButtonRadiusPx ?? 999;
+  const cartButtonBgOpacity = dt.cartButtonBgOpacity ?? 1;
+  const cartButtonRadiusPx = dt.cartButtonRadiusPx ?? 999;
+  const accountBtnBg = accountButtonBgColor
+    ? withAlphaColor(accountButtonBgColor, accountButtonBgOpacity)
+    : "rgba(255, 255, 255, 0.05)";
+  const cartBtnBg = cartBg
+    ? withAlphaColor(cartBg, cartButtonBgOpacity)
+    : "rgba(255, 255, 255, 0.05)";
+
+  const showHeaderSocialIcons = dt.showHeaderSocialIcons !== false;
+  const headerSocialIconSizePx = dt.headerSocialIconSizePx ?? 16;
+
   const textColor = designerSaved ? dt.textColor : "#f4f4f5";
   const mutedTextColor = designerSaved ? dt.mutedTextColor : "#a1a1aa";
   const accentBadge = designerSaved ? dt.accentColor || dt.iconAccentColor : accentColor;
@@ -811,19 +1022,14 @@ export default function StoreAndMaintenancePage() {
   const accentSoft = `${accentBadge}26`;
   const accentBorder = `${accentBadge}66`;
 
-  const cardRadius = designerSaved ? dt.cardRadiusPx : branding.cardRadiusPx;
-  const productImageHeight = designerSaved
-    ? dt.productImageHeightPx
-    : branding.productImageHeightPx;
-  const imageFit = designerSaved ? dt.imageFit : branding.imageFit;
-  const headingAlign = designerSaved ? dt.headingAlign : branding.headingAlign;
-  const categoriesDisplay = designerSaved ? dt.categoriesDisplay : "sidebar";
-  const storeSectionOrder: DesignerStoreSectionId[] = designerSaved
-    ? dt.storeSectionOrder
-    : DEFAULT_STORE_SECTIONS;
-  const hiddenStoreSections: DesignerStoreSectionId[] = designerSaved
-    ? dt.hiddenStoreSections
-    : [];
+  const catalogFiltersLayout: "sidebar" | "top" = designerSaved
+    ? dt.catalogFiltersLayout
+    : "sidebar";
+  const catalogColumns: 2 | 3 | 4 = designerSaved ? dt.catalogColumns : 4;
+  const catalogPanelOpacity = designerSaved ? dt.catalogPanelOpacity : 0.85;
+  const storeTheme = designerSaved ? dt : { ...DEFAULT_DESIGNER_CONFIG.theme };
+  const storeTexts = designerSaved ? designer.texts : DEFAULT_DESIGNER_CONFIG.texts;
+  const headingAlign = designerSaved ? dt.headingAlign : "right";
   const maintenanceSectionOrder: DesignerMaintenanceSectionId[] = designerSaved
     ? dt.maintenanceSectionOrder
     : DEFAULT_MAINTENANCE_SECTIONS;
@@ -851,47 +1057,57 @@ export default function StoreAndMaintenancePage() {
   const channelDefs: Record<
     DesignerContactChannel,
     {
+      key: DesignerContactChannel;
       name: string;
       subtitle: string;
       href: string;
       icon: React.ReactNode;
+      headerIcon: React.ReactNode;
       customIcon: string;
       boxClass: string;
       hoverClass: string;
     }
   > = {
     whatsapp: {
+      key: "whatsapp",
       name: t("contactWhatsAppName"),
       subtitle: t("contactWhatsAppSub"),
       href: `https://wa.me/${contact.whatsappNumber}?text=${whatsappText}`,
       icon: <WhatsAppIcon sizePx={contactIconSizePx} />,
+      headerIcon: <WhatsAppIcon sizePx={headerSocialIconSizePx} />,
       customIcon: contactIcons.whatsapp,
       boxClass: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
       hoverClass: "hover:border-emerald-400/60 hover:bg-emerald-500/10",
     },
     email: {
+      key: "email",
       name: t("contactEmailName"),
       subtitle: t("contactEmailSub"),
       href: `mailto:${contact.email}?subject=${encodeURIComponent(`${dx.maintenanceTitle} ${ticketRef}`)}`,
       icon: <EmailIcon sizePx={contactIconSizePx} />,
+      headerIcon: <EmailIcon sizePx={headerSocialIconSizePx} />,
       customIcon: contactIcons.email,
       boxClass: "bg-sky-500/15 text-sky-400 border-sky-500/30",
       hoverClass: "hover:border-sky-400/60 hover:bg-sky-500/10",
     },
     instagram: {
+      key: "instagram",
       name: t("contactInstagramName"),
       subtitle: t("contactInstagramSub"),
       href: contact.instagram,
       icon: <InstagramIcon sizePx={contactIconSizePx} />,
+      headerIcon: <InstagramIcon sizePx={headerSocialIconSizePx} />,
       customIcon: contactIcons.instagram,
       boxClass: "bg-pink-500/15 text-pink-400 border-pink-500/30",
       hoverClass: "hover:border-pink-400/60 hover:bg-pink-500/10",
     },
     tiktok: {
+      key: "tiktok",
       name: t("contactTikTokName"),
       subtitle: t("contactTikTokSub"),
       href: contact.tiktok,
       icon: <TikTokIcon sizePx={contactIconSizePx} />,
+      headerIcon: <TikTokIcon sizePx={headerSocialIconSizePx} />,
       customIcon: contactIcons.tiktok,
       boxClass: "bg-cyan-400/15 text-cyan-300 border-cyan-400/30",
       hoverClass: "hover:border-cyan-300/60 hover:bg-cyan-400/10",
@@ -902,313 +1118,8 @@ export default function StoreAndMaintenancePage() {
     .filter((channel) => !contactHiddenChannels.includes(channel))
     .map((channel) => channelDefs[channel]);
 
-  const allCategoryButtons = [ALL_CATEGORY, ...categories];
-  const categoryLabel = (c: string) => (c === ALL_CATEGORY ? dx.allCategoriesLabel : c);
-
-  const categoriesBar = (
-    <div
-      style={{ backgroundColor: surfaceColor }}
-      className="rounded-2xl border border-white/15 p-3 backdrop-blur-xl"
-    >
-      <p
-        style={{ color: mutedTextColor }}
-        className="px-3 py-2 text-xs font-extrabold tracking-wider"
-      >
-        {dx.categoriesTitle}
-      </p>
-      <div
-        className={
-          categoriesDisplay === "sidebar"
-            ? "flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0"
-            : "flex flex-wrap gap-2"
-        }
-      >
-        {allCategoryButtons.map((category) => {
-          const active = selectedCategory === category;
-          const count =
-            category === ALL_CATEGORY
-              ? products.length
-              : products.filter((p) => p.category === category).length;
-          const catStyle = branding.categoryStyles?.[category];
-          return (
-            <button
-              key={category}
-              type="button"
-              onClick={() => setSelectedCategory(category)}
-              style={
-                active
-                  ? { backgroundColor: buttonBg, color: buttonText }
-                  : catStyle
-                    ? {
-                        fontFamily: BRANDING_FONT_CSS[catStyle.fontFamily],
-                        color: catStyle.color,
-                      }
-                    : { color: textColor }
-              }
-              className={`flex shrink-0 items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-extrabold transition ${
-                active
-                  ? "shadow-lg shadow-black/20"
-                  : "border border-white/5 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.08]"
-              }`}
-            >
-              <span>{categoryLabel(category)}</span>
-              <span
-                style={
-                  active
-                    ? { backgroundColor: "rgba(0,0,0,0.15)" }
-                    : { backgroundColor: "rgba(255,255,255,0.1)", color: mutedTextColor }
-                }
-                className="rounded-full px-2.5 py-0.5 text-xs font-bold"
-              >
-                {count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-
-  const productsGrid =
-    visibleProducts.length === 0 ? (
-      <div
-        style={{ backgroundColor: surfaceColor, color: mutedTextColor }}
-        className="rounded-2xl border border-white/10 p-12 text-center backdrop-blur-sm"
-      >
-        {dx.emptyProductsText}
-      </div>
-    ) : (
-      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-3">
-        {visibleProducts.map((product) => {
-          const finalPrice = getEffectiveProductPrice(product);
-          const hasDiscount = finalPrice < product.price;
-          const outOfStock = typeof product.quantity === "number" && product.quantity <= 0;
-          const isFav = favorites.includes(product.id);
-
-          return (
-            <article
-              key={product.id}
-              style={{
-                borderRadius: `${cardRadius}px`,
-                backgroundColor: surfaceColor,
-              }}
-              className="group relative flex flex-col overflow-hidden border border-white/10 backdrop-blur-sm transition-all duration-300 hover:border-white/25"
-            >
-              <button
-                type="button"
-                onClick={() => setPreviewProduct(product)}
-                style={{ height: `${productImageHeight}px` }}
-                className="relative block w-full overflow-hidden bg-zinc-950 text-right"
-                aria-label={`${dx.previewBadge} ${product.name}`}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={getProductImages(product)[0]}
-                  alt={product.name}
-                  onError={(e) => {
-                    e.currentTarget.src = FALLBACK_IMAGE;
-                  }}
-                  style={{ objectFit: imageFit }}
-                  className="h-full w-full transition-transform duration-700 ease-out group-hover:scale-110"
-                />
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
-                {(getProductImages(product).length > 1 || Boolean(product.videoUrl)) && (
-                  <span className="pointer-events-none absolute top-3 right-3 flex items-center gap-1.5">
-                    {getProductImages(product).length > 1 && (
-                      <span className="rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-md">
-                        {getProductImages(product).length} {t("productPhotosUnit")}
-                      </span>
-                    )}
-                    {product.videoUrl && isSafeMediaUrl(product.videoUrl) && (
-                      <span className="rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-md">
-                        {t("productVideoBadge")}
-                      </span>
-                    )}
-                  </span>
-                )}
-                {hasDiscount && (
-                  <span
-                    style={{ backgroundColor: accentBadge, color: "#09090b" }}
-                    className="pointer-events-none absolute top-3 left-3 rounded-full px-3 py-1 text-xs font-black"
-                  >
-                    {dx.discountBadge}
-                  </span>
-                )}
-                <span className="pointer-events-none absolute right-3 bottom-3 rounded-full border border-white/15 bg-black/75 px-3.5 py-1 text-xs font-semibold text-white backdrop-blur-md">
-                  {dx.previewBadge}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleToggleFavorite(product.id)}
-                aria-label={isFav ? dx.removeFromFavoritesLabel : dx.addToFavoritesLabel}
-                className={`absolute end-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full border text-sm transition ${
-                  isFav
-                    ? "border-rose-400/60 bg-rose-500/25 text-rose-300"
-                    : "border-white/20 bg-black/55 text-white/80 hover:border-white/50"
-                }`}
-              >
-                {isFav ? "♥" : "♡"}
-              </button>
-
-              <div className="flex flex-1 flex-col justify-between p-5">
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span style={{ color: mutedTextColor }} className="text-xs font-semibold">
-                      {product.category}
-                    </span>
-                    {typeof product.quantity === "number" && (
-                      <span
-                        style={outOfStock ? undefined : { color: mutedTextColor }}
-                        className={`text-xs font-bold ${outOfStock ? "text-rose-400" : ""}`}
-                      >
-                        {outOfStock
-                          ? dx.outOfStockLabel
-                          : `${dx.availableLabel}: ${product.quantity}`}
-                      </span>
-                    )}
-                  </div>
-                  <h2 style={{ color: textColor }} className="mt-1.5 text-xl font-bold">
-                    {product.name}
-                  </h2>
-                </div>
-
-                <div className="mt-6 flex items-center justify-between border-t border-white/10 pt-4">
-                  <div className="flex items-baseline gap-2">
-                    <span style={{ color: textColor }} className="text-lg font-extrabold">
-                      {finalPrice} {dx.priceCurrency}
-                    </span>
-                    {hasDiscount && (
-                      <span style={{ color: mutedTextColor }} className="text-xs line-through">
-                        {product.price} {dx.priceCurrency}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    disabled={outOfStock}
-                    onClick={() => handleAddToCart(product)}
-                    style={{ backgroundColor: buttonBg, color: buttonText }}
-                    className="rounded-full px-5 py-2 text-sm font-bold transition hover:brightness-95 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    {outOfStock ? dx.unavailableLabel : dx.addToCartLabel}
-                  </button>
-                </div>
-              </div>
-            </article>
-          );
-        })}
-      </div>
-    );
-
-  const filtersActive =
-    sortBy !== "default" || minPrice.trim() !== "" || maxPrice.trim() !== "";
-
-  const filtersSection = (
-    <div
-      style={{ backgroundColor: surfaceColor }}
-      className="rounded-2xl border border-white/15 p-3.5 backdrop-blur-xl"
-    >
-      <div className="flex flex-wrap items-end gap-3">
-        <label style={{ color: mutedTextColor }} className="text-[11px] font-bold">
-          {t("sortLabel")}
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as StoreSortMode)}
-            style={{ color: textColor, backgroundColor: "rgba(0,0,0,0.22)" }}
-            className="mt-1 block rounded-xl border border-white/15 px-3 py-2 text-xs font-bold outline-none focus:border-white/40 [&>option]:bg-[#12141a] [&>option]:text-white"
-          >
-            <option value="default">{t("sortDefault")}</option>
-            <option value="best_selling">{t("sortBestSelling")}</option>
-            <option value="price_desc">{t("sortPriceDesc")}</option>
-            <option value="price_asc">{t("sortPriceAsc")}</option>
-          </select>
-        </label>
-        <label style={{ color: mutedTextColor }} className="text-[11px] font-bold">
-          {t("priceFromLabel")}
-          <input
-            type="number"
-            inputMode="decimal"
-            min={0}
-            value={minPrice}
-            onChange={(e) => setMinPrice(e.target.value)}
-            placeholder="0"
-            dir="ltr"
-            style={{ color: textColor, backgroundColor: "rgba(0,0,0,0.22)" }}
-            className="mt-1 block w-24 rounded-xl border border-white/15 px-3 py-2 text-xs outline-none focus:border-white/40"
-          />
-        </label>
-        <label style={{ color: mutedTextColor }} className="text-[11px] font-bold">
-          {t("priceToLabel")}
-          <input
-            type="number"
-            inputMode="decimal"
-            min={0}
-            value={maxPrice}
-            onChange={(e) => setMaxPrice(e.target.value)}
-            placeholder="∞"
-            dir="ltr"
-            style={{ color: textColor, backgroundColor: "rgba(0,0,0,0.22)" }}
-            className="mt-1 block w-24 rounded-xl border border-white/15 px-3 py-2 text-xs outline-none focus:border-white/40"
-          />
-        </label>
-        {filtersActive && (
-          <button
-            type="button"
-            onClick={() => {
-              setSortBy("default");
-              setMinPrice("");
-              setMaxPrice("");
-            }}
-            style={{ color: textColor }}
-            className="rounded-xl border border-white/15 px-4 py-2 text-xs font-bold transition hover:bg-white/10"
-          >
-            {t("filtersReset")}
-          </button>
-        )}
-        <span style={{ color: mutedTextColor }} className="ms-auto text-[11px] font-bold">
-          {t("productsCountLabel")}: {visibleProducts.length} / {products.length}
-        </span>
-      </div>
-    </div>
-  );
-
-  const storeHero = (
-    <div
-      style={{ textAlign: headingAlign }}
-      className="flex flex-col gap-3 border-b border-white/10 pb-6 sm:flex-row sm:items-end sm:justify-between"
-    >
-      <div>
-        <p
-          style={{ color: mutedTextColor }}
-          className="text-xs font-bold tracking-[0.2em] uppercase"
-        >
-          {settings.siteName} {dx.storeKickerSuffix}
-        </p>
-        <h1
-          style={{ color: textColor }}
-          className="mt-2 text-4xl font-extrabold tracking-tight sm:text-5xl"
-        >
-          {selectedCategory === ALL_CATEGORY || !selectedCategory
-            ? dx.storeTitleFallback
-            : selectedCategory}
-        </h1>
-      </div>
-    </div>
-  );
-
-  const storeSectionNodes: Record<DesignerStoreSectionId, React.ReactNode> = {
-    hero: storeHero,
-    categories: categoriesBar,
-    filters: filtersSection,
-    products: productsGrid,
-  };
-  const visibleStoreSections = storeSectionOrder.filter(
-    (id) => !hiddenStoreSections.includes(id)
-  );
-
   const maintenanceHero = (
-    <div className="border-b border-white/10 pb-6">
+    <div className="border-b border-white/10 pb-6" style={{ textAlign: headingAlign }}>
       <p
         style={{ color: mutedTextColor }}
         className="text-xs font-bold tracking-[0.2em] uppercase"
@@ -1379,12 +1290,11 @@ export default function StoreAndMaintenancePage() {
     ? announcement.text.trim()
     : designExt.announcementText?.trim() || "";
   const marqueeSpeed = Math.max(4, Number(announcement.speedSeconds) || 18);
-  const announcementPosition = designerAnnouncementActive
-    ? announcement.position
-    : "top";
+  const rawAnnPos = designerAnnouncementActive ? announcement.position : "above-header";
+  const announcementPosition = rawAnnPos === "top" ? "above-header" : rawAnnPos;
   const announcementAnimation = designerAnnouncementActive
     ? announcement.animation
-    : "marquee";
+    : "marquee-rtl";
   const announcementFontSize = designerAnnouncementActive
     ? announcement.fontSizePx
     : 12;
@@ -1401,53 +1311,113 @@ export default function StoreAndMaintenancePage() {
     designerAnnouncementActive && announcement.fontFamily !== "inherit"
       ? ANNOUNCEMENT_FONT_CSS[announcement.fontFamily] || undefined
       : undefined;
-  const announcementBarBg = designerAnnouncementActive
+  const announcementBarBgRaw = designerAnnouncementActive
     ? announcement.bgColor || "#18181b"
     : dt.announcementStripColor || designExt.announcementStripColor || "#18181b";
+  const announcementOpacity = designerAnnouncementActive
+    ? Math.max(0.2, Math.min(1, Number(announcement.opacity) || 0.95))
+    : 0.95;
+  const announcementBorderRaw = designerAnnouncementActive
+    ? announcement.borderColor || "#ffffff"
+    : "#ffffff";
+  const announcementBarBg = withAlphaColor(announcementBarBgRaw, announcementOpacity);
+  const announcementBarBorder = withAlphaColor(announcementBorderRaw, 0.2);
   const announcementBarTextColor = designerAnnouncementActive
     ? announcement.textColor || "#ffffff"
     : dt.announcementTextColor || "#ffffff";
+  const announcementGradientEnabled =
+    designerAnnouncementActive &&
+    Boolean(announcement.gradientEnabled) &&
+    Array.isArray(announcement.gradientColors) &&
+    announcement.gradientColors.length >= 2;
+  const announcementGradientCss = announcementGradientEnabled
+    ? `linear-gradient(${announcement.gradientAngleDeg ?? 90}deg, ${announcement.gradientColors
+        .slice(0, 4)
+        .join(", ")})`
+    : undefined;
+  const announcementGradientDuration = `${Math.max(
+    2,
+    Number(announcement.gradientSpeedSec) || 6
+  )}s`;
+  const announcementTextAnimClass = [
+    announcementGradientEnabled ? "bebo-ann-text-gradient" : "",
+    announcementAnimation === "blink" ? "bebo-ann-blink" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const announcementTextSpanStyle = {
+    ...(announcementGradientEnabled
+      ? {
+          "--ann-grad-dur": announcementGradientDuration,
+          backgroundImage: announcementGradientCss,
+        }
+      : {}),
+    ...(announcementTextShadow && !announcementGradientEnabled
+      ? { textShadow: "0 0 8px currentColor, 0 0 18px currentColor" }
+      : {}),
+  } as React.CSSProperties;
   const announcementIsBottom = Boolean(marqueeText) && announcementPosition === "bottom";
+  const announcementIsBelowHeader = Boolean(marqueeText) && announcementPosition === "below-header";
   const announcementPulseDuration = Math.max(0.8, marqueeSpeed / 4);
+  const isAnnMarqueeRtl =
+    announcementAnimation === "marquee-rtl" || announcementAnimation === "marquee";
+  const isAnnMarqueeLtr = announcementAnimation === "marquee-ltr";
+  const renderAnnouncementCopy = (key: string, hidden = false) => (
+    <span key={key} dir="auto" aria-hidden={hidden || undefined} className="bebo-ann-copy">
+      <span className={announcementTextAnimClass || undefined} style={announcementTextSpanStyle}>
+        {marqueeText}
+      </span>
+      <span className="bebo-ann-sep" aria-hidden="true">
+        •
+      </span>
+    </span>
+  );
 
   const announcementBar = marqueeText ? (
     <div
       style={{
         backgroundColor: announcementBarBg,
+        borderColor: announcementBarBorder,
         color: announcementBarTextColor,
         fontFamily: announcementFontCss,
         fontSize: `${announcementFontSize}px`,
         fontWeight: announcementFontWeight,
         letterSpacing: `${announcementLetterSpacing}px`,
-        textShadow: announcementTextShadow
-          ? "0 0 8px currentColor, 0 0 18px currentColor"
-          : undefined,
       }}
-      className={`overflow-hidden px-4 py-2 ${
+      className={`bebo-ann-pause-on-hover overflow-hidden px-4 py-2 backdrop-blur-md ${
         announcementIsBottom
-          ? "fixed inset-x-0 bottom-0 z-40 border-t border-white/10 shadow-[0_-8px_24px_rgba(0,0,0,0.35)]"
-          : "relative z-30 border-b border-white/10"
-      } ${announcementAnimation === "blink" ? "bebo-fatakat-blink" : ""}`}
+          ? "fixed inset-x-0 bottom-0 z-40 border-t shadow-[0_-8px_24px_rgba(0,0,0,0.35)]"
+          : "relative z-30 border-b"
+      }`}
     >
-      {announcementAnimation === "marquee" || announcementAnimation === "blink" ? (
+      {isAnnMarqueeRtl || isAnnMarqueeLtr ? (
         <div
           style={{ animationDuration: `${marqueeSpeed}s` }}
-          className="bebo-marquee-track"
+          className={`bebo-ann-animated ${
+            isAnnMarqueeLtr ? "bebo-ann-marquee-ltr" : "bebo-ann-marquee-rtl"
+          }`}
         >
-          {marqueeText}
+          {[0, 1, 2, 3].map((i) => renderAnnouncementCopy(`copy-${i}`, i > 0))}
         </div>
       ) : (
         <div
-          className="text-center"
+          className="bebo-ann-animated text-center"
           style={
             announcementAnimation === "pulse"
-              ? {
-                  animation: `beboAnnouncementPulse ${announcementPulseDuration}s ease-in-out infinite`,
-                }
-              : undefined
+              ? { animation: `bebo-announcement-pulse ${announcementPulseDuration}s ease-in-out infinite` }
+              : announcementAnimation === "fade"
+                ? { animation: `bebo-announcement-fade ${announcementPulseDuration}s ease-in-out infinite` }
+                : announcementAnimation === "slide"
+                  ? { animation: `bebo-announcement-slide ${announcementPulseDuration}s ease-in-out infinite` }
+                  : undefined
           }
         >
-          {marqueeText}
+          <span
+            className={announcementTextAnimClass || undefined}
+            style={announcementTextSpanStyle}
+          >
+            {marqueeText}
+          </span>
         </div>
       )}
     </div>
@@ -1463,12 +1433,139 @@ export default function StoreAndMaintenancePage() {
     if (activeTab === "maintenance") handleTrackSubmit(e);
   };
 
-  const visibleStoreForRender = visibleStoreSections;
-  const showSidebarCategories =
-    categoriesDisplay === "sidebar" && visibleStoreForRender.includes("categories");
-  const storeMainSectionIds = showSidebarCategories
-    ? visibleStoreForRender.filter((id) => id !== "categories")
-    : visibleStoreForRender;
+  const navJustifyClass =
+    navAlignment === "center"
+      ? "justify-center"
+      : navAlignment === "left"
+        ? "justify-end"
+        : "justify-start";
+
+  const visibleNavItems = customNavItems.filter((item) => {
+    if (!item.visible) return false;
+    if (item.targetType === "tab-store") return storeEnabled;
+    if (item.targetType === "tab-maintenance") return maintenanceEnabled;
+    return true;
+  });
+  const navItemLabel = (item: (typeof customNavItems)[number]) => {
+    if (item.id === "nav-store" && item.label === "المتجر") return dx.storeTabLabel;
+    if (item.id === "nav-maintenance" && item.label === "تتبع الصيانة") {
+      return dx.maintenanceTabLabel;
+    }
+    return item.label;
+  };
+
+  const activeHeaderLogo = activeTab === "maintenance" ? maintenanceLogo : logoUrl;
+  const showHeaderLogo =
+    (headerBrandMode === "logo" || headerBrandMode === "both") &&
+    Boolean(activeHeaderLogo) &&
+    isSafeImageUrl(activeHeaderLogo);
+  const showHeaderBrandText =
+    headerBrandMode === "text" || headerBrandMode === "both" || !showHeaderLogo;
+  const brandJustifyClass =
+    logoAlignment === "center"
+      ? "justify-center"
+      : logoAlignment === "left"
+        ? "justify-end"
+        : "justify-start";
+  const headerInnerMaxHeight = Math.max(24, headerHeightPx - 12);
+  const headerLogoMaxHeight = Math.max(18, headerHeightPx - 16);
+
+  const navPillsBlock = (
+    <nav className="flex max-w-full shrink-0 items-center gap-1.5 overflow-x-auto rounded-full border border-white/10 bg-white/[0.04] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {visibleNavItems.map((item) => {
+        const isTabStore = item.targetType === "tab-store";
+        const isTabMaintenance = item.targetType === "tab-maintenance";
+        const active =
+          (isTabStore && activeTab === "store") ||
+          (isTabMaintenance && activeTab === "maintenance");
+        const itemStyle = active
+          ? { backgroundColor: buttonBg, color: buttonText }
+          : { color: mutedTextColor };
+        const itemClass =
+          "shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-xs sm:text-sm font-bold transition hover:brightness-110";
+        if (isTabStore || isTabMaintenance) {
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setActiveTab(isTabStore ? "store" : "maintenance");
+                if (isTabMaintenance) setIsCartOpen(false);
+              }}
+              style={itemStyle}
+              className={itemClass}
+            >
+              {navItemLabel(item)}
+            </button>
+          );
+        }
+        const href = item.href || "/";
+        if (item.targetType === "route" && !/^https?:\/\//i.test(href)) {
+          return (
+            <Link key={item.id} href={href} style={itemStyle} className={itemClass}>
+              {navItemLabel(item)}
+            </Link>
+          );
+        }
+        return (
+          <a
+            key={item.id}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={itemStyle}
+            className={itemClass}
+          >
+            {navItemLabel(item)}
+          </a>
+        );
+      })}
+    </nav>
+  );
+
+  const headerSearchBlock = (
+    <form
+      role="search"
+      onSubmit={handleHeaderSearchSubmit}
+      className="flex min-w-0 items-center gap-2 sm:w-72"
+    >
+      <div className="relative min-w-0 flex-1">
+        <svg
+          viewBox="0 0 24 24"
+          className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 fill-none stroke-current stroke-2 text-zinc-400"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.2-3.2" strokeLinecap="round" />
+        </svg>
+        <input
+          type="search"
+          value={headerSearchValue}
+          onChange={(e) => handleHeaderSearchChange(e.target.value)}
+          aria-label={t("siteSearchLabel")}
+          placeholder={activeTab === "maintenance" ? dx.ticketPlaceholder : dx.searchPlaceholder}
+          style={{ backgroundColor: surfaceColor, color: textColor }}
+          className="w-full rounded-xl border border-white/15 py-2 ps-9 pe-3 text-sm placeholder:text-zinc-500 outline-none focus:border-white/40"
+        />
+      </div>
+      <button
+        type="submit"
+        style={{ backgroundColor: buttonBg, color: buttonText }}
+        className="shrink-0 rounded-xl px-4 py-2 text-xs font-extrabold transition hover:brightness-95"
+      >
+        {activeTab === "maintenance" ? dx.ticketSearchLabel : t("siteSearchLabel")}
+      </button>
+    </form>
+  );
+
+  const headerNavBlock = (
+    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+      {heroActionsPlacement !== "inline" ? (
+        <div className={`flex min-w-0 flex-1 ${navJustifyClass}`}>{navPillsBlock}</div>
+      ) : null}
+      <div className={heroActionsPlacement === "inline" ? "ms-auto" : ""}>{headerSearchBlock}</div>
+    </div>
+  );
 
   return (
     <div
@@ -1482,29 +1579,6 @@ export default function StoreAndMaintenancePage() {
       }}
       className="relative min-h-screen overflow-x-hidden bg-[#0b0c10] selection:bg-zinc-100 selection:text-zinc-950"
     >
-      <style>{`
-        @keyframes beboMarqueeRtl {
-          0% { transform: translateX(-100%); }
-          100% { transform: translateX(100%); }
-        }
-        @keyframes beboFatakatColors {
-          0%, 100% { filter: hue-rotate(0deg) saturate(1.2); }
-          50% { filter: hue-rotate(140deg) saturate(1.5); }
-        }
-        @keyframes beboAnnouncementPulse {
-          0%, 100% { opacity: 1; transform: scale(1); }
-          50% { opacity: 0.55; transform: scale(0.96); }
-        }
-        .bebo-marquee-track {
-          display: inline-block;
-          white-space: nowrap;
-          animation: beboMarqueeRtl linear infinite;
-        }
-        .bebo-fatakat-blink {
-          animation: beboFatakatColors 2.4s ease-in-out infinite;
-        }
-      `}</style>
-
       {customFontsCss && <style>{customFontsCss}</style>}
 
       {showIntro && activeIntro.enabled && (
@@ -1570,201 +1644,240 @@ export default function StoreAndMaintenancePage() {
         />
       </div>
 
-      {announcementBar}
+      {!announcementIsBelowHeader ? announcementBar : null}
 
       <header
-        style={{ backgroundColor: headerColor }}
+        style={{ backgroundColor: headerColor, minHeight: `${headerHeightPx}px` }}
         className="sticky top-0 z-30 border-b border-white/10 backdrop-blur-xl"
       >
-        <div className="mx-auto max-w-6xl px-5 py-3">
+        <div className="mx-auto max-w-6xl px-5 py-2">
           <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-4">
-            {useLogo && (activeTab === "maintenance" ? maintenanceLogo : logoUrl) ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={activeTab === "maintenance" ? maintenanceLogo : logoUrl}
-                alt={settings.siteName}
-                style={{ height: `${logoSize}px` }}
-                className="w-auto max-w-[220px] object-contain"
-              />
-            ) : (
-              <span
-                style={{ color: siteNameColor, fontSize: `${siteNameSize}px` }}
-                className="font-black tracking-widest uppercase"
-              >
-                {settings.siteName}
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* اختيار لغة الواجهة (للزائر الأجنبي) */}
-            <label
-              title={t("languageLabel")}
-              className="flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.05] px-3 py-2 text-xs font-bold text-white transition hover:border-white/40"
+            {/* الشعار / اسم المتجر */}
+            <div
+              className={`flex min-w-0 items-center gap-2 ${
+                heroActionsPlacement === "inline" ? "shrink-0" : "flex-1"
+              } ${allowLogoOverflow ? "overflow-visible" : "overflow-hidden"} ${brandJustifyClass}`}
+              style={allowLogoOverflow ? undefined : { maxHeight: `${headerInnerMaxHeight}px` }}
             >
-              <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0 fill-current opacity-80" aria-hidden="true">
-                <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm6.92 6h-2.95a15.6 15.6 0 0 0-1.4-3.6A8.02 8.02 0 0 1 18.92 8ZM12 4.06c.7.9 1.28 2.02 1.66 3.94h-3.32c.38-1.92.96-3.04 1.66-3.94ZM4.26 14a7.9 7.9 0 0 1 0-4h3.38a17.3 17.3 0 0 0 0 4H4.26Zm.82 2h2.95c.32 1.3.8 2.52 1.4 3.6A8.02 8.02 0 0 1 5.08 16Zm2.95-8H5.08a8.02 8.02 0 0 1 4.35-3.6A15.6 15.6 0 0 0 8.03 8ZM12 19.94c-.7-.9-1.28-2.02-1.66-3.94h3.32c-.38 1.92-.96 3.04-1.66 3.94ZM14.04 14h-4.08a15.4 15.4 0 0 1 0-4h4.08a15.4 15.4 0 0 1 0 4Zm.53 5.6c.6-1.08 1.08-2.3 1.4-3.6h2.95a8.02 8.02 0 0 1-4.35 3.6ZM16.36 14a17.3 17.3 0 0 0 0-4h3.38a7.9 7.9 0 0 1 0 4h-3.38Z" />
-              </svg>
-              <select
-                aria-label={t("languageLabel")}
-                value={lang}
-                onChange={(e) => {
-                  const next = e.target.value as Language;
-                  saveLanguage(next);
-                  setLang(next);
-                }}
-                className="cursor-pointer bg-transparent text-xs font-bold text-white outline-none [&>option]:bg-[#12141a] [&>option]:text-white"
-              >
-                {LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.nativeLabel}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <button
-              onClick={() => setIsAccountOpen(true)}
-              aria-label={dx.accountButtonLabel}
-              title={dx.accountButtonLabel}
-              className="flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.05] px-4 py-2 text-sm font-bold text-white transition hover:border-white/40 hover:bg-white/[0.1]"
-            >
-              {dt.accountIconMode !== "text" && (
-                <ButtonIcon
-                  customUrl={dt.accountIconUrl}
-                  sizePx={dt.accountIconSizePx}
-                  label={dx.accountButtonLabel}
-                  fallback={(size) => <AccountIcon sizePx={size} />}
-                />
-              )}
-              {dt.accountIconMode !== "icon" && <span>{dx.accountButtonLabel}</span>}
-              {customer ? (
-                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-[10px] font-black text-black">
-                  {customer.name.trim().charAt(0) || "•"}
-                </span>
-              ) : null}
-            </button>
-
-            {activeTab === "store" && (
-              <button
-                onClick={() => setIsCartOpen(true)}
-                aria-label={dx.cartButtonLabel}
-                title={dx.cartButtonLabel}
+              <div
+                className={`flex min-w-0 items-center gap-2 ${
+                  allowLogoOverflow ? "overflow-visible" : "overflow-hidden"
+                }`}
                 style={{
-                  backgroundColor: cartBg || undefined,
-                  color: cartText || undefined,
+                  transform: `translateX(${logoOffsetX}px)`,
+                  backgroundColor: logoFrameBgColor || undefined,
+                  padding: logoFramePaddingPx ? `${logoFramePaddingPx}px` : undefined,
+                  borderRadius: `${logoRadiusPx}px`,
                 }}
-                className="flex items-center gap-2.5 rounded-full border border-white/15 bg-white/[0.05] px-5 py-2 text-sm font-bold text-white transition hover:border-white/40 hover:bg-white/[0.1]"
               >
-                {dt.cartIconMode !== "text" && (
-                  <ButtonIcon
-                    customUrl={dt.cartIconUrl}
-                    sizePx={dt.cartIconSizePx}
-                    label={dx.cartButtonLabel}
-                    fallback={(size) => <CartIcon sizePx={size} />}
+                {showHeaderLogo ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={activeHeaderLogo}
+                    alt={settings.siteName}
+                    style={{
+                      height: `${logoSize}px`,
+                      maxHeight: allowLogoOverflow ? undefined : `${headerLogoMaxHeight}px`,
+                      maxWidth: allowLogoOverflow ? "none" : "100%",
+                      width: "auto",
+                      borderRadius: `${logoRadiusPx}px`,
+                    }}
+                    className="shrink-0 object-contain"
                   />
-                )}
-                {dt.cartIconMode !== "icon" && <span>{dx.cartButtonLabel}</span>}
-                <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-white px-2 text-xs font-black text-zinc-950">
-                  {cartCount}
-                </span>
-              </button>
-            )}
-          </div>
+                ) : null}
+                {showHeaderBrandText ? (
+                  <span
+                    style={{
+                      color: siteNameColor,
+                      fontSize: `${
+                        allowLogoOverflow
+                          ? siteNameSize
+                          : Math.min(siteNameSize, Math.max(24, headerHeightPx - 8))
+                      }px`,
+                    }}
+                    className={`${
+                      allowLogoOverflow ? "whitespace-nowrap" : "truncate"
+                    } font-black tracking-widest uppercase`}
+                  >
+                    {settings.siteName}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            {/* الصفحات الرئيسية بين اللوجو وأزرار السلة والحساب (وضع inline) */}
+            {heroActionsPlacement === "inline" && visibleNavItems.length > 0 ? (
+              <div className={`order-3 flex w-full min-w-0 flex-1 lg:order-none lg:w-auto ${navJustifyClass}`}>
+                {navPillsBlock}
+              </div>
+            ) : null}
+
+            {/* أزرار الحساب والسلة واللغة + أيقونات التواصل الاجتماعي أسفلها */}
+            <div className="flex flex-col items-end gap-1.5">
+              <div
+                className="flex flex-wrap items-center gap-2 rounded-full border border-white/10 px-2 py-1"
+                style={{ backgroundColor: accountCartBarColor }}
+              >
+                {headerButtonOrder
+                  .filter((actionId) => !hiddenHeaderButtons.includes(actionId))
+                  .map((actionId) => {
+                    if (actionId === "language") {
+                      return (
+                        <label
+                          key="language"
+                          title={t("languageLabel")}
+                          className="flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.05] px-3 py-2 text-xs font-bold text-white transition hover:border-white/40"
+                        >
+                          <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0 fill-current opacity-80" aria-hidden="true">
+                            <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm6.92 6h-2.95a15.6 15.6 0 0 0-1.4-3.6A8.02 8.02 0 0 1 18.92 8ZM12 4.06c.7.9 1.28 2.02 1.66 3.94h-3.32c.38-1.92.96-3.04 1.66-3.94ZM4.26 14a7.9 7.9 0 0 1 0-4h3.38a17.3 17.3 0 0 0 0 4H4.26Zm.82 2h2.95c.32 1.3.8 2.52 1.4 3.6A8.02 8.02 0 0 1 5.08 16Zm2.95-8H5.08a8.02 8.02 0 0 1 4.35-3.6A15.6 15.6 0 0 0 8.03 8ZM12 19.94c-.7-.9-1.28-2.02-1.66-3.94h3.32c-.38 1.92-.96 3.04-1.66 3.94ZM14.04 14h-4.08a15.4 15.4 0 0 1 0-4h4.08a15.4 15.4 0 0 1 0 4Zm.53 5.6c.6-1.08 1.08-2.3 1.4-3.6h2.95a8.02 8.02 0 0 1-4.35 3.6ZM16.36 14a17.3 17.3 0 0 0 0-4h3.38a7.9 7.9 0 0 1 0 4h-3.38Z" />
+                          </svg>
+                          <select
+                            aria-label={t("languageLabel")}
+                            value={lang}
+                            onChange={(e) => {
+                              const next = e.target.value as Language;
+                              saveLanguage(next);
+                              setLang(next);
+                            }}
+                            className="cursor-pointer bg-transparent text-xs font-bold text-white outline-none [&>option]:bg-[#12141a] [&>option]:text-white"
+                          >
+                            {LANGUAGES.map((l) => (
+                              <option key={l.code} value={l.code}>
+                                {l.nativeLabel}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    }
+                    if (actionId === "account") {
+                      return (
+                        <button
+                          key="account"
+                          onClick={() => setIsAccountOpen(true)}
+                          aria-label={dx.accountButtonLabel}
+                          title={dx.accountButtonLabel}
+                          style={{
+                            backgroundColor: accountBtnBg,
+                            color: accountButtonTextColor,
+                            borderRadius: `${accountButtonRadiusPx}px`,
+                          }}
+                          className="flex items-center gap-2 border border-white/15 px-4 py-2 text-sm font-bold transition hover:brightness-110"
+                        >
+                          {dt.accountIconMode !== "text" && (
+                            <ButtonIcon
+                              customUrl={dt.accountIconUrl}
+                              sizePx={dt.accountIconSizePx}
+                              label={dx.accountButtonLabel}
+                              fallback={(size) => <AccountIcon sizePx={size} />}
+                            />
+                          )}
+                          {dt.accountIconMode !== "icon" && <span>{dx.accountButtonLabel}</span>}
+                          {customer ? (
+                            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-[10px] font-black text-black">
+                              {customer.name.trim().charAt(0) || "•"}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    }
+                    if (activeTab !== "store") return null;
+                    return (
+                      <button
+                        key="cart"
+                        onClick={() => setIsCartOpen(true)}
+                        aria-label={dx.cartButtonLabel}
+                        title={dx.cartButtonLabel}
+                        style={{
+                          backgroundColor: cartBtnBg,
+                          color: cartText || "#ffffff",
+                          borderRadius: `${cartButtonRadiusPx}px`,
+                        }}
+                        className="flex items-center gap-2.5 border border-white/15 px-5 py-2 text-sm font-bold transition hover:brightness-110"
+                      >
+                        {dt.cartIconMode !== "text" && (
+                          <ButtonIcon
+                            customUrl={dt.cartIconUrl}
+                            sizePx={dt.cartIconSizePx}
+                            label={dx.cartButtonLabel}
+                            fallback={(size) => <CartIcon sizePx={size} />}
+                          />
+                        )}
+                        {dt.cartIconMode !== "icon" && <span>{dx.cartButtonLabel}</span>}
+                        <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-white px-2 text-xs font-black text-zinc-950">
+                          {cartCount}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+
+              {/* أيقونات صفحات التواصل الاجتماعي أسفل السلة والحساب */}
+              {showHeaderSocialIcons && channels.length > 0 ? (
+                <div className="flex items-center gap-1.5 px-1">
+                  {channels.map((ch) => (
+                    <a
+                      key={`hdr-soc-${ch.key}`}
+                      href={ch.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={ch.name}
+                      aria-label={ch.name}
+                      className={`flex items-center justify-center rounded-full border p-1.5 transition hover:scale-105 ${ch.boxClass}`}
+                    >
+                      {ch.customIcon && isSafeImageUrl(ch.customIcon) ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={ch.customIcon}
+                          alt={ch.name}
+                          style={{ width: headerSocialIconSizePx, height: headerSocialIconSizePx }}
+                          className="shrink-0 object-contain"
+                        />
+                      ) : (
+                        ch.headerIcon
+                      )}
+                    </a>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </div>
 
           {/* شريط التبويبات + البحث الشامل في الموقع */}
-          <div className="mt-3 flex flex-col gap-2.5 sm:flex-row sm:items-center">
-            <nav className="flex shrink-0 items-center gap-1.5 overflow-x-auto rounded-full border border-white/10 bg-white/[0.04] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {storeEnabled && (
-                <button
-                  onClick={() => setActiveTab("store")}
-                  style={
-                    activeTab === "store"
-                      ? { backgroundColor: buttonBg, color: buttonText }
-                      : { color: mutedTextColor }
-                  }
-                  className="shrink-0 whitespace-nowrap rounded-full px-5 py-2 text-sm font-bold transition hover:brightness-110"
-                >
-                  {dx.storeTabLabel}
-                </button>
-              )}
-              {maintenanceEnabled && (
-                <button
-                  onClick={() => {
-                    setActiveTab("maintenance");
-                    setIsCartOpen(false);
-                  }}
-                  style={
-                    activeTab === "maintenance"
-                      ? { backgroundColor: buttonBg, color: buttonText }
-                      : { color: mutedTextColor }
-                  }
-                  className="shrink-0 whitespace-nowrap rounded-full px-5 py-2 text-sm font-bold transition hover:brightness-110"
-                >
-                  {dx.maintenanceTabLabel}
-                </button>
-              )}
-            </nav>
-
-            <form
-              role="search"
-              onSubmit={handleHeaderSearchSubmit}
-              className="flex min-w-0 flex-1 items-center gap-2 sm:ms-auto sm:max-w-md"
-            >
-              <div className="relative min-w-0 flex-1">
-                <svg
-                  viewBox="0 0 24 24"
-                  className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 fill-none stroke-current stroke-2 text-zinc-400"
-                  aria-hidden="true"
-                >
-                  <circle cx="11" cy="11" r="7" />
-                  <path d="m20 20-3.2-3.2" strokeLinecap="round" />
-                </svg>
-                <input
-                  type="search"
-                  value={headerSearchValue}
-                  onChange={(e) => handleHeaderSearchChange(e.target.value)}
-                  aria-label={t("siteSearchLabel")}
-                  placeholder={
-                    activeTab === "maintenance" ? dx.ticketPlaceholder : dx.searchPlaceholder
-                  }
-                  style={{ backgroundColor: surfaceColor, color: textColor }}
-                  className="w-full rounded-xl border border-white/15 py-2.5 ps-9 pe-3 text-sm placeholder:text-zinc-500 outline-none focus:border-white/40"
-                />
-              </div>
-              <button
-                type="submit"
-                style={{ backgroundColor: buttonBg, color: buttonText }}
-                className="shrink-0 rounded-xl px-4 py-2.5 text-xs font-extrabold transition hover:brightness-95"
-              >
-                {activeTab === "maintenance" ? dx.ticketSearchLabel : t("siteSearchLabel")}
-              </button>
-            </form>
-          </div>
+          {heroActionsPlacement === "header" || heroActionsPlacement === "inline" ? (
+            <div className="mt-2.5">{headerNavBlock}</div>
+          ) : null}
         </div>
       </header>
+
+      {announcementIsBelowHeader ? announcementBar : null}
+
+      {heroActionsPlacement === "below-header" ? (
+        <div className="relative z-20 border-b border-white/10 bg-black/30 backdrop-blur-xl">
+          <div className="mx-auto max-w-6xl px-5 py-2.5">{headerNavBlock}</div>
+        </div>
+      ) : null}
 
       <main className="relative z-10 mx-auto max-w-6xl px-5 py-10">
         {activeTab === "store" ? (
           <section>
-            {showSidebarCategories ? (
-              <div className="grid grid-cols-1 gap-8 lg:grid-cols-[260px_minmax(0,1fr)]">
-                <aside className="h-fit">{categoriesBar}</aside>
-                <div className="min-w-0 space-y-8">
-                  {storeMainSectionIds.map((id) => (
-                    <React.Fragment key={id}>{storeSectionNodes[id]}</React.Fragment>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-8">
-                {storeMainSectionIds.map((id) => (
-                  <React.Fragment key={id}>{storeSectionNodes[id]}</React.Fragment>
-                ))}
-              </div>
-            )}
+            <BiboStoreCatalog
+              filtersLayout={catalogFiltersLayout}
+              catalogColumns={catalogColumns}
+              panelOpacity={catalogPanelOpacity}
+              theme={storeTheme}
+              texts={storeTexts}
+              search={searchQuery}
+              onSearchChange={setSearchQuery}
+              categories={categories}
+              categoryTree={categoryTree}
+              categoriesDisplay={storeTheme.categoriesDisplay}
+              sectionOrder={storeTheme.storeSectionOrder}
+              hiddenSections={storeTheme.hiddenStoreSections}
+              favoriteIds={favorites}
+              onToggleFavorite={handleToggleCatalogFavorite}
+              onSelectProduct={handleSelectCatalogProduct}
+            />
           </section>
         ) : (
           <section className="mx-auto max-w-2xl space-y-6">
@@ -1900,6 +2013,28 @@ export default function StoreAndMaintenancePage() {
               </div>
               <div className="flex items-center gap-2.5">
                 <button
+                  type="button"
+                  onClick={() => handleToggleFavoriteId(previewProduct.id)}
+                  aria-pressed={favorites.includes(previewProduct.id)}
+                  aria-label={favorites.includes(previewProduct.id) ? "إزالة من المفضلة" : "أضف إلى المفضلة"}
+                  className={`flex h-9 w-9 items-center justify-center rounded-full border transition ${
+                    favorites.includes(previewProduct.id)
+                      ? "border-rose-400/60 bg-rose-500/20 text-rose-300"
+                      : "border-white/15 bg-white/5 text-zinc-300 hover:border-rose-400/40 hover:text-rose-200"
+                  }`}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-4 w-4"
+                    fill={favorites.includes(previewProduct.id) ? "currentColor" : "none"}
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+                  </svg>
+                </button>
+                <button
                   disabled={
                     typeof previewProduct.quantity === "number" && previewProduct.quantity <= 0
                   }
@@ -1923,6 +2058,40 @@ export default function StoreAndMaintenancePage() {
                 </button>
               </div>
             </div>
+            {(() => {
+              const recs = getRecommendationsForProduct(previewProduct.id);
+              if (recs.length === 0) return null;
+              const merchSettings = getMerchSettings();
+              return (
+                <div className="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
+                  <p style={{ color: textColor }} className="text-xs font-extrabold">
+                    {saasLabel("recommendations", lang)}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {recs.map((rec) => {
+                      const target = products.find((p) => p.id === rec.productId);
+                      if (!target) return null;
+                      return (
+                        <button
+                          key={rec.productId}
+                          type="button"
+                          onClick={() => setPreviewProduct(target)}
+                          className="max-w-full rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2 text-start text-[11px] transition hover:bg-white/10"
+                        >
+                          <span style={{ color: textColor }} className="block truncate font-bold">
+                            {rec.productName}
+                          </span>
+                          <span style={{ color: mutedTextColor }} className="mt-0.5 block">
+                            {rec.price} {dx.priceCurrency}
+                            {merchSettings.showReasons ? ` • ${rec.reason}` : ""}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
             <ProductReviewsSection
               productId={previewProduct.id}
               texts={dx}
@@ -2027,6 +2196,37 @@ export default function StoreAndMaintenancePage() {
                   })}
                 </ul>
               )}
+
+              {cartRecommendations.length > 0 && (
+                <div className="mt-4 space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
+                  <p style={{ color: cartText || textColor }} className="text-xs font-extrabold">
+                    {saasLabel("recommendations", lang)}
+                  </p>
+                  <div className="space-y-1.5">
+                    {cartRecommendations.map(({ rec }) => (
+                      <button
+                        key={rec.productId}
+                        type="button"
+                        onClick={() => {
+                          const target = products.find((p) => p.id === rec.productId);
+                          if (target) {
+                            setIsCartOpen(false);
+                            setPreviewProduct(target);
+                          }
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-start text-[11px] transition hover:bg-white/10"
+                      >
+                        <span style={{ color: textColor }} className="min-w-0 flex-1 truncate font-bold">
+                          {rec.productName}
+                        </span>
+                        <span style={{ color: mutedTextColor }} className="shrink-0">
+                          {rec.price} {dx.priceCurrency}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="border-t border-white/10 pt-4">
@@ -2085,6 +2285,27 @@ export default function StoreAndMaintenancePage() {
                   <option value="whatsapp">{t("paymentWhatsapp")}</option>
                 </select>
               </label>
+              {cart.length > 0 && (
+                <div className="mb-2 space-y-1 text-[11px] font-semibold">
+                  <div className="flex items-center justify-between gap-2">
+                    <span style={{ color: mutedTextColor }}>{saasLabel("subtotal", lang)}</span>
+                    <span style={{ color: textColor }}>
+                      {cartSubtotal} {dx.priceCurrency}
+                    </span>
+                  </div>
+                  {taxRegion && taxRatePct > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span style={{ color: mutedTextColor }}>
+                        {saasLabel("tax", lang)} ({taxRatePct}%
+                        {taxConfig.pricesIncludeTax ? ` ${saasLabel("taxIncluded", lang)}` : ""})
+                      </span>
+                      <span style={{ color: textColor }}>
+                        {cartTax} {dx.priceCurrency}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
               <div
                 style={{ color: cartText || textColor }}
                 className="flex items-center justify-between text-lg font-extrabold"
@@ -2126,6 +2347,7 @@ export default function StoreAndMaintenancePage() {
             setFavorites(getFavoriteIds(next?.id ?? null));
           }}
           onSelectProduct={(p) => setPreviewProduct(p)}
+          onAddToCart={handleAddToCart}
         />
       )}
     </div>

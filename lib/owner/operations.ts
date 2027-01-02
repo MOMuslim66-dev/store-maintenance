@@ -63,7 +63,7 @@ export function toLatinDigits(value: string): string {
     .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
 }
 
-/** تحليل مرن للتواريخ المخزنة (ISO / YYYY-MM-DD / نص عربي ar-EG). */
+/** تحليل مرن للتواريخ المخزنة (ISO / YYYY-MM-DD / DD/MM/YYYY / نص عربي ar-EG). */
 export function parseFlexibleDate(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value !== "string") return null;
@@ -78,6 +78,26 @@ export function parseFlexibleDate(value: unknown): number | null {
     .replace(/م\b/g, "PM")
     .replace(/،/g, ",")
     .replace(/\u200f|\u200e/g, "");
+  // صيغة ar-EG الشائعة: D/M/YYYY [, HH:MM[:SS] [AM|PM]]
+  const dmy = text.match(
+    /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s*,?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i
+  );
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    const year = Number(dmy[3]);
+    let hour = dmy[4] ? Number(dmy[4]) : 12;
+    const min = dmy[5] ? Number(dmy[5]) : 0;
+    const sec = dmy[6] ? Number(dmy[6]) : 0;
+    const ampm = dmy[7]?.toUpperCase();
+    if (ampm === "PM" && hour < 12) hour += 12;
+    if (ampm === "AM" && hour === 12) hour = 0;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const dt = new Date(year, month - 1, day, hour, min, sec);
+      const ms = dt.getTime();
+      if (Number.isFinite(ms)) return ms;
+    }
+  }
   const ms = Date.parse(text);
   return Number.isFinite(ms) ? ms : null;
 }

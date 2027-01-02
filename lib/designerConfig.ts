@@ -2,7 +2,12 @@
 // هذا الملف منفصل تمامًا عن لوحة الإدارة (app/admin) وعن صلاحيات الموظفين.
 // كل ما يعدّله المصمم من لوحة /designer (أو تبويب المصمم داخل الإدارة) يُحفظ هنا ويقرأه app/page.tsx مباشرة.
 
+import { sanitizeHexColor } from "@/lib/colorUtils";
+import { STORAGE_EVENTS, STORAGE_KEYS } from "@/lib/storagekeys";
+
 export type DesignerImageFit = "cover" | "contain" | "fill";
+export type DesignerFiltersLayout = "sidebar" | "top";
+export type DesignerCatalogColumns = 2 | 3 | 4;
 export type DesignerCategoriesPosition = "top" | "middle" | "bottom";
 export type DesignerCategoriesDisplay = "bar" | "sidebar";
 export type DesignerContactChannel = "whatsapp" | "email" | "instagram" | "tiktok";
@@ -10,6 +15,18 @@ export type DesignerContactColumns = 1 | 2 | 4;
 export type DesignerStoreSectionId = "hero" | "categories" | "filters" | "products";
 export type DesignerMaintenanceSectionId = "hero" | "ticket" | "contact";
 export type DesignerTextAlign = "right" | "center" | "left";
+export type DesignerBrandMode = "logo" | "text" | "both";
+export type DesignerHeaderActionId = "language" | "account" | "cart";
+export type DesignerHeroActionsPlacement = "inline" | "header" | "below-header" | "hidden";
+
+export interface DesignerCustomNavItem {
+  id: string;
+  label: string;
+  targetType: "tab-store" | "tab-maintenance" | "route" | "external";
+  href: string;
+  visible: boolean;
+}
+
 export type DesignerFontKey =
   | "cairo"
   | "tajawal"
@@ -39,6 +56,7 @@ export interface DesignerTexts {
   addToCartLabel: string;
   unavailableLabel: string;
   priceCurrency: string;
+  productsCountLabel: string;
 
   // السلة
   cartTitle: string;
@@ -100,6 +118,11 @@ export interface DesignerTexts {
   accountResetSubmit: string;
   accountResetDoneText: string;
   accountWelcomePrefix: string;
+
+  // تحسين محركات البحث (SEO)
+  seoTitle: string;
+  seoDescription: string;
+  seoKeywords: string;
 }
 
 export type DesignerButtonIconMode = "text" | "icon" | "both";
@@ -108,7 +131,15 @@ export interface DesignerTheme {
   // اللوجو والاسم
   logoUrl: string;
   logoSizePx: number;
+  /** السماح للوجو بالبروز/تمدد الهيدر بدل قصّه داخل ارتفاع الهيدر */
+  allowLogoOverflow: boolean;
   useLogoInsteadOfName: boolean;
+  headerBrandMode: DesignerBrandMode;
+  logoAlignment: DesignerTextAlign;
+  logoOffsetX: number;
+  logoFrameBgColor: string;
+  logoFramePaddingPx: number;
+  logoRadiusPx: number;
   siteNameColor: string;
   siteNameSizePx: number;
 
@@ -139,6 +170,37 @@ export interface DesignerTheme {
   accountIconUrl: string;
   accountIconSizePx: number;
 
+  // الشريط العلوي (Top Header / Brand Bar)
+  headerHeightPx: number;
+  headerBgColor: string;
+  headerOpacity: number;
+
+  // شريط الأقسام الجانبي (Category Sidebar)
+  categorySidebarBgColor: string;
+  categorySidebarBorderColor: string;
+  categorySidebarOpacity: number;
+
+  // شريط قائمة الحساب والسلة (Account & Cart Bar)
+  accountCartBarBgColor: string;
+  accountCartBarOpacity: number;
+  accountButtonBgColor: string;
+  accountButtonBgOpacity: number;
+  accountButtonTextColor: string;
+  accountButtonRadiusPx: number;
+  cartButtonBgOpacity: number;
+  cartButtonRadiusPx: number;
+
+  // أيقونات التواصل الاجتماعي أسفل السلة والحساب في الهيدر
+  showHeaderSocialIcons: boolean;
+  headerSocialIconSizePx: number;
+
+  // ترتيب ومواضع أزرار الهيدر وشريط التنقل والصفحات الإضافية
+  headerButtonOrder: DesignerHeaderActionId[];
+  hiddenHeaderButtons: DesignerHeaderActionId[];
+  navAlignment: DesignerTextAlign;
+  heroActionsPlacement: DesignerHeroActionsPlacement;
+  customNavItems: DesignerCustomNavItem[];
+
   // الخلفية
   bgImage: string;
   bgContrast: number;
@@ -150,6 +212,11 @@ export interface DesignerTheme {
   categoriesPosition: DesignerCategoriesPosition;
   // شكل قائمة الأقسام: شريط أفقي (bar) أو قائمة جانبية (sidebar)
   categoriesDisplay: DesignerCategoriesDisplay;
+  // إعدادات الكتالوج الذكي (البحث + الفلاتر) — نفس الثيم ونفس لوحة المصمم
+  catalogFiltersLayout: DesignerFiltersLayout;
+  catalogColumns: DesignerCatalogColumns;
+  /** شفافية الشرائط واللوحات (0.2 - 1) */
+  catalogPanelOpacity: number;
   // ترتيب أقسام الصفحة وإظهارها/إخفاؤها (تحكم كامل في أماكن عناصر الواجهة)
   storeSectionOrder: DesignerStoreSectionId[];
   hiddenStoreSections: DesignerStoreSectionId[];
@@ -157,6 +224,8 @@ export interface DesignerTheme {
   hiddenMaintenanceSections: DesignerMaintenanceSectionId[];
   cardRadiusPx: number;
   productImageHeightPx: number;
+  /** نسبة عرض صورة المنتج من عرض البطاقة (20 - 100%) */
+  productImageWidthPct: number;
   imageFit: DesignerImageFit;
   headingAlign: DesignerTextAlign;
   fontFamily: DesignerFontKey;
@@ -199,8 +268,8 @@ export interface DesignerConfig {
   updatedAt?: string;
 }
 
-export const DESIGNER_CONFIG_KEY = "bebo_masr_designer_v1";
-export const DESIGNER_CONFIG_EVENT = "designer-updated";
+export const DESIGNER_CONFIG_KEY = STORAGE_KEYS.DESIGNER_CONFIG;
+export const DESIGNER_CONFIG_EVENT = STORAGE_EVENTS.DESIGNER_CONFIG_UPDATED;
 
 export const DEFAULT_DESIGNER_TEXTS: DesignerTexts = {
   storeTabLabel: "المتجر",
@@ -220,6 +289,7 @@ export const DEFAULT_DESIGNER_TEXTS: DesignerTexts = {
   addToCartLabel: "أضف للسلة",
   unavailableLabel: "غير متاح",
   priceCurrency: "ج.م",
+  productsCountLabel: "منتج مطابق",
 
   cartTitle: "سلة التسوق",
   cartEmptyText: "السلة فارغة.",
@@ -277,6 +347,10 @@ export const DEFAULT_DESIGNER_TEXTS: DesignerTexts = {
   accountResetSubmit: "إرسال طلب الاستعادة",
   accountResetDoneText: "تم إرسال طلب الاستعادة، سيتم التواصل معك.",
   accountWelcomePrefix: "أهلًا",
+
+  seoTitle: "BEBO MASR | المتجر ومركز الصيانة",
+  seoDescription: "متجر إلكتروني لقطع غيار وإكسسوارات الموبايل ومركز صيانة وتتبع التذاكر - BEBO MASR",
+  seoKeywords: "بيبو مصر, BEBO MASR, قطع غيار موبايل, شاشات موبايل, بطاريات, إكسسوارات, صيانة هواتف, تتبع صيانة",
 };
 
 export const DEFAULT_STORE_SECTIONS: DesignerStoreSectionId[] = [
@@ -301,8 +375,15 @@ export const ALL_CONTACT_CHANNELS: DesignerContactChannel[] = [
 
 export const DEFAULT_DESIGNER_THEME: DesignerTheme = {
   logoUrl: "",
-  logoSizePx: 36,
+  logoSizePx: 42,
+  allowLogoOverflow: true,
   useLogoInsteadOfName: false,
+  headerBrandMode: "text",
+  logoAlignment: "right",
+  logoOffsetX: 0,
+  logoFrameBgColor: "",
+  logoFramePaddingPx: 0,
+  logoRadiusPx: 8,
   siteNameColor: "#ffffff",
   siteNameSizePx: 22,
 
@@ -330,6 +411,36 @@ export const DEFAULT_DESIGNER_THEME: DesignerTheme = {
   accountIconUrl: "",
   accountIconSizePx: 22,
 
+  headerHeightPx: 68,
+  headerBgColor: "#0b0c10",
+  headerOpacity: 0.85,
+
+  categorySidebarBgColor: "#12141a",
+  categorySidebarBorderColor: "#ffffff",
+  categorySidebarOpacity: 0.85,
+
+  accountCartBarBgColor: "#12141a",
+  accountCartBarOpacity: 0.9,
+  accountButtonBgColor: "",
+  accountButtonBgOpacity: 1,
+  accountButtonTextColor: "#ffffff",
+  accountButtonRadiusPx: 999,
+  cartButtonBgOpacity: 1,
+  cartButtonRadiusPx: 999,
+
+  showHeaderSocialIcons: true,
+  headerSocialIconSizePx: 16,
+
+  headerButtonOrder: ["language", "account", "cart"],
+  hiddenHeaderButtons: [],
+  navAlignment: "center",
+  heroActionsPlacement: "inline",
+  customNavItems: [
+    { id: "nav-store", label: "المتجر", targetType: "tab-store", href: "/", visible: true },
+    { id: "nav-maintenance", label: "تتبع الصيانة", targetType: "tab-maintenance", href: "/?tab=maintenance", visible: true },
+    { id: "nav-catalog", label: "الكتالوج الكامل", targetType: "route", href: "/store", visible: false },
+  ],
+
   bgImage:
     "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1600&q=80",
   bgContrast: 100,
@@ -339,12 +450,16 @@ export const DEFAULT_DESIGNER_THEME: DesignerTheme = {
 
   categoriesPosition: "top",
   categoriesDisplay: "sidebar",
+  catalogFiltersLayout: "sidebar",
+  catalogColumns: 4,
+  catalogPanelOpacity: 0.85,
   storeSectionOrder: [...DEFAULT_STORE_SECTIONS],
   hiddenStoreSections: [],
   maintenanceSectionOrder: [...DEFAULT_MAINTENANCE_SECTIONS],
   hiddenMaintenanceSections: [],
   cardRadiusPx: 16,
   productImageHeightPx: 208,
+  productImageWidthPct: 100,
   imageFit: "cover",
   headingAlign: "right",
   fontFamily: "cairo",
@@ -354,10 +469,10 @@ export const DEFAULT_DESIGNER_THEME: DesignerTheme = {
   ticketsAccentColor: "",
   ticketsLogoUrl: "",
 
-  whatsappNumber: "201000000000",
-  contactEmail: "center@example.com",
-  instagramUrl: "https://instagram.com/your_center",
-  tiktokUrl: "https://tiktok.com/@your_center",
+  whatsappNumber: "",
+  contactEmail: "",
+  instagramUrl: "",
+  tiktokUrl: "",
 
   contactChannels: [...ALL_CONTACT_CHANNELS],
   contactHiddenChannels: [],
@@ -393,7 +508,6 @@ export const DEFAULT_DESIGNER_CONFIG: DesignerConfig = {
   introMaintenance: DEFAULT_INTRO_MAINTENANCE,
 };
 
-const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const SAFE_MEDIA_DATA_RE =
   /^data:(image|video)\/(png|jpe?g|webp|gif|svg\+xml|mp4|webm);base64,[a-zA-Z0-9+/=]+$/i;
 
@@ -426,10 +540,33 @@ const VALID_ICON_MODES: ReadonlySet<DesignerButtonIconMode> = new Set([
   "icon",
   "both",
 ]);
+const VALID_BRAND_MODES: ReadonlySet<DesignerBrandMode> = new Set([
+  "logo",
+  "text",
+  "both",
+]);
+const VALID_HEADER_ACTIONS: ReadonlySet<DesignerHeaderActionId> = new Set([
+  "language",
+  "account",
+  "cart",
+]);
+const VALID_HERO_PLACEMENTS: ReadonlySet<DesignerHeroActionsPlacement> = new Set([
+  "inline",
+  "header",
+  "below-header",
+  "hidden",
+]);
+export const DEFAULT_HEADER_BUTTON_ORDER: DesignerHeaderActionId[] = [
+  "language",
+  "account",
+  "cart",
+];
 const VALID_CATEGORIES_DISPLAY: ReadonlySet<DesignerCategoriesDisplay> = new Set([
   "bar",
   "sidebar",
 ]);
+const VALID_FILTERS_LAYOUT: ReadonlySet<DesignerFiltersLayout> = new Set(["sidebar", "top"]);
+const VALID_CATALOG_COLUMNS: ReadonlySet<number> = new Set([2, 3, 4]);
 const VALID_CONTACT_COLUMNS: ReadonlySet<number> = new Set([1, 2, 4]);
 const VALID_CONTACT_CHANNELS: ReadonlySet<DesignerContactChannel> = new Set([
   ...ALL_CONTACT_CHANNELS,
@@ -452,24 +589,6 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function expandHex(hex: string): string {
-  if (hex.length === 4) {
-    return `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`.toLowerCase();
-  }
-  return hex.toLowerCase();
-}
-
-function sanitizeHexColor(
-  value: unknown,
-  fallback: string,
-  allowEmpty = false
-): string {
-  if (typeof value !== "string") return fallback;
-  const trimmed = value.trim();
-  if (!trimmed) return allowEmpty ? "" : fallback;
-  return HEX_COLOR_RE.test(trimmed) ? expandHex(trimmed) : fallback;
-}
-
 // أقصى طول لصورة base64 مخزنة في localStorage (بدون قصّ — القص يفسد الصورة).
 const MAX_DATA_URL_CHARS = 1_000_000;
 
@@ -477,7 +596,9 @@ function sanitizeUrl(value: unknown, fallback = ""): string {
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim();
   if (!trimmed) return "";
-  if (trimmed.startsWith("/")) return trimmed.slice(0, 500);
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) {
+    return trimmed.slice(0, 500);
+  }
   if (SAFE_MEDIA_DATA_RE.test(trimmed)) {
     return trimmed.length <= MAX_DATA_URL_CHARS ? trimmed : fallback;
   }
@@ -566,12 +687,52 @@ function cloneDefaultConfig(): DesignerConfig {
   };
 }
 
+function sanitizeCustomNavItems(raw: unknown): DesignerCustomNavItem[] {
+  if (!Array.isArray(raw)) {
+    return DEFAULT_DESIGNER_THEME.customNavItems.map((it) => ({ ...it }));
+  }
+  const seen = new Set<string>();
+  const out: DesignerCustomNavItem[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Partial<DesignerCustomNavItem>;
+    const id = sanitizeText(obj.id, `nav-${i + 1}`, 40);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const label = sanitizeText(obj.label, "", 60);
+    if (!label) continue;
+    const targetType =
+      obj.targetType === "tab-store" ||
+      obj.targetType === "tab-maintenance" ||
+      obj.targetType === "route" ||
+      obj.targetType === "external"
+        ? obj.targetType
+        : "route";
+    const href =
+      targetType === "tab-store"
+        ? "/"
+        : targetType === "tab-maintenance"
+          ? "/?tab=maintenance"
+          : sanitizeUrl(obj.href, "/") || "/";
+    out.push({
+      id,
+      label,
+      targetType,
+      href,
+      visible: typeof obj.visible === "boolean" ? obj.visible : true,
+    });
+  }
+  return out;
+}
+
 function mergeTexts(raw: Partial<DesignerTexts> | undefined): DesignerTexts {
   const input = raw && typeof raw === "object" ? raw : {};
   const merged = { ...DEFAULT_DESIGNER_TEXTS };
   (Object.keys(DEFAULT_DESIGNER_TEXTS) as (keyof DesignerTexts)[]).forEach(
     (key) => {
-      merged[key] = sanitizeText(input[key], DEFAULT_DESIGNER_TEXTS[key], 200);
+      const maxLen = key === "seoKeywords" || key === "seoDescription" ? 600 : 200;
+      merged[key] = sanitizeText(input[key], DEFAULT_DESIGNER_TEXTS[key], maxLen);
     }
   );
   return merged;
@@ -585,12 +746,40 @@ function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
     logoSizePx: clamp(
       Number(input.logoSizePx ?? DEFAULT_DESIGNER_THEME.logoSizePx),
       16,
-      220
+      400
     ),
+    allowLogoOverflow:
+      typeof input.allowLogoOverflow === "boolean"
+        ? input.allowLogoOverflow
+        : DEFAULT_DESIGNER_THEME.allowLogoOverflow,
     useLogoInsteadOfName:
       typeof input.useLogoInsteadOfName === "boolean"
         ? input.useLogoInsteadOfName
         : DEFAULT_DESIGNER_THEME.useLogoInsteadOfName,
+    headerBrandMode: VALID_BRAND_MODES.has(input.headerBrandMode as DesignerBrandMode)
+      ? (input.headerBrandMode as DesignerBrandMode)
+      : input.useLogoInsteadOfName
+        ? "logo"
+        : "text",
+    logoAlignment: VALID_TEXT_ALIGNS.has(input.logoAlignment as DesignerTextAlign)
+      ? (input.logoAlignment as DesignerTextAlign)
+      : DEFAULT_DESIGNER_THEME.logoAlignment,
+    logoOffsetX: clamp(
+      Number(input.logoOffsetX ?? DEFAULT_DESIGNER_THEME.logoOffsetX),
+      -400,
+      400
+    ),
+    logoFrameBgColor: sanitizeHexColor(input.logoFrameBgColor, "", true),
+    logoFramePaddingPx: clamp(
+      Number(input.logoFramePaddingPx ?? DEFAULT_DESIGNER_THEME.logoFramePaddingPx),
+      0,
+      120
+    ),
+    logoRadiusPx: clamp(
+      Number(input.logoRadiusPx ?? DEFAULT_DESIGNER_THEME.logoRadiusPx),
+      0,
+      240
+    ),
     siteNameColor: sanitizeHexColor(
       input.siteNameColor,
       DEFAULT_DESIGNER_THEME.siteNameColor
@@ -598,7 +787,7 @@ function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
     siteNameSizePx: clamp(
       Number(input.siteNameSizePx ?? DEFAULT_DESIGNER_THEME.siteNameSizePx),
       12,
-      72
+      200
     ),
 
     themePrimaryColor: sanitizeHexColor(
@@ -674,6 +863,99 @@ function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
       64
     ),
 
+    headerHeightPx: clamp(
+      Number(input.headerHeightPx ?? DEFAULT_DESIGNER_THEME.headerHeightPx),
+      36,
+      320
+    ),
+    headerBgColor: sanitizeHexColor(
+      input.headerBgColor ?? input.headerStripColor,
+      DEFAULT_DESIGNER_THEME.headerBgColor
+    ),
+    headerOpacity: clamp(
+      Number(input.headerOpacity ?? DEFAULT_DESIGNER_THEME.headerOpacity),
+      0.2,
+      1
+    ),
+
+    categorySidebarBgColor: sanitizeHexColor(
+      input.categorySidebarBgColor ?? input.themeSurfaceColor,
+      DEFAULT_DESIGNER_THEME.categorySidebarBgColor
+    ),
+    categorySidebarBorderColor: sanitizeHexColor(
+      input.categorySidebarBorderColor,
+      DEFAULT_DESIGNER_THEME.categorySidebarBorderColor
+    ),
+    categorySidebarOpacity: clamp(
+      Number(input.categorySidebarOpacity ?? DEFAULT_DESIGNER_THEME.categorySidebarOpacity),
+      0.2,
+      1
+    ),
+
+    accountCartBarBgColor: sanitizeHexColor(
+      input.accountCartBarBgColor ?? input.themeSurfaceColor,
+      DEFAULT_DESIGNER_THEME.accountCartBarBgColor
+    ),
+    accountCartBarOpacity: clamp(
+      Number(input.accountCartBarOpacity ?? DEFAULT_DESIGNER_THEME.accountCartBarOpacity),
+      0.2,
+      1
+    ),
+    accountButtonBgColor: sanitizeHexColor(input.accountButtonBgColor, "", true),
+    accountButtonBgOpacity: clamp(
+      Number(input.accountButtonBgOpacity ?? DEFAULT_DESIGNER_THEME.accountButtonBgOpacity),
+      0.1,
+      1
+    ),
+    accountButtonTextColor: sanitizeHexColor(
+      input.accountButtonTextColor,
+      DEFAULT_DESIGNER_THEME.accountButtonTextColor
+    ),
+    accountButtonRadiusPx: clamp(
+      Number(input.accountButtonRadiusPx ?? DEFAULT_DESIGNER_THEME.accountButtonRadiusPx),
+      0,
+      999
+    ),
+    cartButtonBgOpacity: clamp(
+      Number(input.cartButtonBgOpacity ?? DEFAULT_DESIGNER_THEME.cartButtonBgOpacity),
+      0.1,
+      1
+    ),
+    cartButtonRadiusPx: clamp(
+      Number(input.cartButtonRadiusPx ?? DEFAULT_DESIGNER_THEME.cartButtonRadiusPx),
+      0,
+      999
+    ),
+
+    showHeaderSocialIcons:
+      typeof input.showHeaderSocialIcons === "boolean"
+        ? input.showHeaderSocialIcons
+        : DEFAULT_DESIGNER_THEME.showHeaderSocialIcons,
+    headerSocialIconSizePx: clamp(
+      Number(input.headerSocialIconSizePx ?? DEFAULT_DESIGNER_THEME.headerSocialIconSizePx),
+      12,
+      36
+    ),
+
+    headerButtonOrder: sanitizeSectionOrder(
+      input.headerButtonOrder,
+      VALID_HEADER_ACTIONS,
+      DEFAULT_HEADER_BUTTON_ORDER
+    ),
+    hiddenHeaderButtons: sanitizeSectionHidden(
+      input.hiddenHeaderButtons,
+      VALID_HEADER_ACTIONS
+    ),
+    navAlignment: VALID_TEXT_ALIGNS.has(input.navAlignment as DesignerTextAlign)
+      ? (input.navAlignment as DesignerTextAlign)
+      : DEFAULT_DESIGNER_THEME.navAlignment,
+    heroActionsPlacement: VALID_HERO_PLACEMENTS.has(
+      input.heroActionsPlacement as DesignerHeroActionsPlacement
+    )
+      ? (input.heroActionsPlacement as DesignerHeroActionsPlacement)
+      : DEFAULT_DESIGNER_THEME.heroActionsPlacement,
+    customNavItems: sanitizeCustomNavItems(input.customNavItems),
+
     bgImage: sanitizeUrl(input.bgImage, DEFAULT_DESIGNER_THEME.bgImage),
     bgContrast: clamp(
       Number(input.bgContrast ?? DEFAULT_DESIGNER_THEME.bgContrast),
@@ -710,6 +992,19 @@ function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
       : input.categoriesPosition === "middle" || input.categoriesPosition === "bottom"
         ? "bar"
         : DEFAULT_DESIGNER_THEME.categoriesDisplay,
+    catalogFiltersLayout: VALID_FILTERS_LAYOUT.has(
+      input.catalogFiltersLayout as DesignerFiltersLayout
+    )
+      ? (input.catalogFiltersLayout as DesignerFiltersLayout)
+      : DEFAULT_DESIGNER_THEME.catalogFiltersLayout,
+    catalogColumns: VALID_CATALOG_COLUMNS.has(Number(input.catalogColumns))
+      ? (Number(input.catalogColumns) as DesignerCatalogColumns)
+      : DEFAULT_DESIGNER_THEME.catalogColumns,
+    catalogPanelOpacity: clamp(
+      Number(input.catalogPanelOpacity ?? DEFAULT_DESIGNER_THEME.catalogPanelOpacity),
+      0.2,
+      1
+    ),
     storeSectionOrder: sanitizeSectionOrder(
       input.storeSectionOrder,
       VALID_STORE_SECTIONS,
@@ -737,8 +1032,15 @@ function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
       Number(
         input.productImageHeightPx ?? DEFAULT_DESIGNER_THEME.productImageHeightPx
       ),
-      100,
-      520
+      40,
+      1600
+    ),
+    productImageWidthPct: clamp(
+      Number(
+        input.productImageWidthPct ?? DEFAULT_DESIGNER_THEME.productImageWidthPct
+      ),
+      20,
+      100
     ),
     imageFit:
       typeof input.imageFit === "string" &&
@@ -769,11 +1071,10 @@ function mergeTheme(raw: Partial<DesignerTheme> | undefined): DesignerTheme {
       input.whatsappNumber,
       DEFAULT_DESIGNER_THEME.whatsappNumber
     ),
-    contactEmail: sanitizeText(
-      input.contactEmail,
-      DEFAULT_DESIGNER_THEME.contactEmail,
-      120
-    ),
+    contactEmail:
+      typeof input.contactEmail === "string"
+        ? input.contactEmail.replace(/[\r\n]+/g, " ").trim().slice(0, 120)
+        : DEFAULT_DESIGNER_THEME.contactEmail,
     instagramUrl: sanitizeUrl(
       input.instagramUrl,
       DEFAULT_DESIGNER_THEME.instagramUrl
@@ -827,18 +1128,86 @@ function mergeIntro(
   };
 }
 
+// مفتاح استوديو الوسائط القديم (AdminMediaStudio) الذي كان يحفظ اللوجو وحده.
+const LEGACY_DESIGN_EXT_KEY = "bebo_masr_design_studio_v1";
+
+function readLegacyLogo(): { logoUrl: string; useLogo: boolean } {
+  if (typeof window === "undefined") return { logoUrl: "", useLogo: false };
+  try {
+    const raw = window.localStorage.getItem(LEGACY_DESIGN_EXT_KEY);
+    if (!raw) return { logoUrl: "", useLogo: false };
+    const parsed = JSON.parse(raw) as { logoUrl?: unknown; useLogoInsteadOfName?: unknown };
+    if (!parsed || typeof parsed !== "object") return { logoUrl: "", useLogo: false };
+    const logoUrl = sanitizeUrl(parsed.logoUrl, "");
+    return {
+      logoUrl,
+      // الإعداد القديم لم يكن يخزن useLogoInsteadOfName، لذا وجود اللوجو يعني عرضه
+      useLogo: parsed.useLogoInsteadOfName !== false,
+    };
+  } catch {
+    return { logoUrl: "", useLogo: false };
+  }
+}
+
+function syncLegacyLogo(logoUrl: string, useLogo: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(LEGACY_DESIGN_EXT_KEY);
+    const current =
+      raw && typeof raw === "object"
+        ? (JSON.parse(raw) as Record<string, unknown>)
+        : {};
+    if (!current || typeof current !== "object" || Array.isArray(current)) return;
+    window.localStorage.setItem(
+      LEGACY_DESIGN_EXT_KEY,
+      JSON.stringify({ ...current, logoUrl, useLogoInsteadOfName: useLogo })
+    );
+    window.dispatchEvent(new Event("design-ext-updated"));
+  } catch {
+    // تجاهل أخطاء التخزين
+  }
+}
+
+function withLegacyLogoFallback(theme: DesignerTheme): DesignerTheme {
+  if (theme.logoUrl) return theme;
+  const legacy = readLegacyLogo();
+  if (!legacy.logoUrl) return theme;
+  return {
+    ...theme,
+    logoUrl: legacy.logoUrl,
+    useLogoInsteadOfName: legacy.useLogo,
+    headerBrandMode:
+      theme.headerBrandMode === "text" && legacy.useLogo
+        ? "logo"
+        : theme.headerBrandMode,
+  };
+}
+
 export function getDesignerConfig(): DesignerConfig {
   if (!canUseStorage()) return cloneDefaultConfig();
   try {
     const raw = window.localStorage.getItem(DESIGNER_CONFIG_KEY);
-    if (!raw) return cloneDefaultConfig();
+    if (!raw) {
+      const legacy = readLegacyLogo();
+      if (!legacy.logoUrl) return cloneDefaultConfig();
+      const base = cloneDefaultConfig();
+      return {
+        ...base,
+        theme: {
+          ...base.theme,
+          logoUrl: legacy.logoUrl,
+          useLogoInsteadOfName: legacy.useLogo,
+          headerBrandMode: legacy.useLogo ? "logo" : "text",
+        },
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<DesignerConfig> | null;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return cloneDefaultConfig();
     }
     return {
       texts: mergeTexts(parsed.texts),
-      theme: mergeTheme(parsed.theme),
+      theme: withLegacyLogoFallback(mergeTheme(parsed.theme)),
       introStore: mergeIntro(parsed.introStore, DEFAULT_INTRO_STORE),
       introMaintenance: mergeIntro(
         parsed.introMaintenance,
@@ -852,9 +1221,9 @@ export function getDesignerConfig(): DesignerConfig {
   }
 }
 
-export function saveDesignerConfig(
+export function trySaveDesignerConfig(
   patch: Partial<DesignerConfig>
-): DesignerConfig {
+): { config: DesignerConfig; saved: boolean } {
   const current = getDesignerConfig();
   const next: DesignerConfig = {
     texts: mergeTexts({ ...current.texts, ...(patch.texts || {}) }),
@@ -870,15 +1239,24 @@ export function saveDesignerConfig(
     updatedAt: new Date().toISOString(),
   };
 
+  let saved = false;
   if (canUseStorage()) {
     try {
       window.localStorage.setItem(DESIGNER_CONFIG_KEY, JSON.stringify(next));
+      syncLegacyLogo(next.theme.logoUrl, next.theme.useLogoInsteadOfName);
       window.dispatchEvent(new Event(DESIGNER_CONFIG_EVENT));
+      saved = true;
     } catch {
-      // تجاهل امتلاء التخزين
+      saved = false;
     }
   }
-  return next;
+  return { config: next, saved };
+}
+
+export function saveDesignerConfig(
+  patch: Partial<DesignerConfig>
+): DesignerConfig {
+  return trySaveDesignerConfig(patch).config;
 }
 
 export function resetDesignerConfig(): DesignerConfig {
@@ -886,6 +1264,7 @@ export function resetDesignerConfig(): DesignerConfig {
   if (canUseStorage()) {
     try {
       window.localStorage.removeItem(DESIGNER_CONFIG_KEY);
+      syncLegacyLogo("", false);
       window.dispatchEvent(new Event(DESIGNER_CONFIG_EVENT));
     } catch {
       // تجاهل أخطاء التخزين

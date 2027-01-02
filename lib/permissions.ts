@@ -91,7 +91,7 @@ export const ROLE_PERMISSIONS: Record<ExtendedRoleKey, PermissionKey[]> = {
 };
 
 export function normalizeToSixRoles(role?: string | null): ExtendedRoleKey {
-  if (!role) return "sales";
+  if (!role) return "custom";
   const mapped = normalizeAdminRole(role);
   if (mapped === "general_manager") return "general_manager";
   if (mapped === "branch_manager") return "branch_manager";
@@ -117,7 +117,9 @@ export function canCurrentUser(permission: PermissionKey): boolean {
   const metaMap = getStaffMetaMap();
   const primary = resolveRoleKeyForUser(user, metaMap);
   if (hasRolePermission(primary, permission)) return true;
-  return (user.secondaryRoles || []).some((r) => hasRolePermission(r, permission));
+  const metaSecondary = metaMap[user.employeeCode.toUpperCase()]?.secondaryRoles || [];
+  const allSecondary = [...metaSecondary, ...(user.secondaryRoles || [])];
+  return allSecondary.some((r) => hasRolePermission(r, permission));
 }
 
 /**

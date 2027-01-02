@@ -14,10 +14,10 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
 ]);
 
 const SAFE_IMAGE_DATA_RE =
-  /^data:image\/(png|jpe?g|webp|gif);base64,[a-zA-Z0-9+/=]+$/i;
+  /^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,[a-zA-Z0-9+/=]+$/i;
 
 const SAFE_MEDIA_DATA_RE =
-  /^data:(image\/(png|jpe?g|webp|gif)|video\/(mp4|webm));base64,[a-zA-Z0-9+/=]+$/i;
+  /^data:(image\/(png|jpe?g|webp|gif|svg\+xml)|video\/(mp4|webm));base64,[a-zA-Z0-9+/=]+$/i;
 
 function isSafeHttpOrRelativeUrl(value: string): boolean {
   if (value.startsWith("/") && !value.startsWith("//")) {
